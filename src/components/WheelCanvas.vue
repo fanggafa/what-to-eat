@@ -206,7 +206,28 @@ watch(
   },
 )
 
-defineExpose({ spin, spinning })
+/*
+ * 对外暴露的角度接口（1.16.0，C2）。
+ *
+ * 为什么需要读写角度：转盘页在离开（去 /list）再回来时会被重新挂载，
+ * `rotation` 是这个组件里的一个普通变量，跟着一起没了。于是回来看到的是
+ * 一只**停在 0 度**的盘，而结果卡上写着上次抽到的那道菜 —— 盘面和卡片
+ * 说的不是同一件事。
+ *
+ * 所以转盘页在离开前把角度带走、回来时再塞回来。这里只提供两个最小的
+ * 动作（读一次、写一次），不把 `rotation` 做成 prop —— prop 是「父级
+ * 驱动孩子」的语义，而转动过程中的每一帧角度是孩子自己的事，
+ * 做成 prop 每帧都要往上传一次，纯属噪音。
+ */
+defineExpose({
+  spin,
+  spinning,
+  getRotation: (): number => rotation,
+  setRotation: (value: number): void => {
+    rotation = value
+    draw()
+  },
+})
 </script>
 
 <template>

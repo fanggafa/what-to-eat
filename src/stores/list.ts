@@ -115,12 +115,35 @@ export const useListStore = defineStore('list', () => {
    * 记一道菜。
    *
    * `prep` 原样存快照，不存引用 —— 理由见 `PlanEntry` 的注释。
-   * 同一道菜可以记多次（中午和晚上都想吃），所以不做去重。
+   *
+   * ## 去重只针对「同一道菜 + 同一餐」（1.16.0，C5）
+   *
+   * 早先这里写的是「同一道菜可以记多次（中午和晚上都想吃），所以不做去重」。
+   * 前半句对，结论错了一个层次：
+   *
+   *   - 不同餐次 —— 中午想吃、晚上也想吃，**该记两条**，各进各的桶；
+   *   - 同一餐次 —— 同一道菜在「午餐」里出现两次，买菜页就会把
+   *     番茄、鸡蛋各列两遍，用户得勾两次才划得掉。两条记录长得**一模一样**，
+   *     连时间都一样（前后几百毫秒），屏幕上没有任何东西能告诉你
+   *     「这是刚刚重复记的」还是「我确实记了两顿」。
+   *
+   * 所以去重的判据是 `(dishId, meal)` 这一对，不是 `dishId` 单列。
+   * 命中时直接返回已有那条，调用方照常拿到一个 plan id（可以继续
+   * 跳 `/list?open=`），按钮照常变「已记下」—— 对用户来说，
+   * 「我记过了」和「我刚刚又记了一次」的区别本来也不该有。
    */
   async function addPlan(
     dish: { id: string; name: string; prep: string; ingredientTags?: string[] },
     meal: MealTime,
   ): Promise<PlanEntry> {
+    /*
+     * 同一个 (菜, 餐) 已经记过：把那条还回去，不写库。
+     *
+     * 注意这里**不 load**：没有任何写入，盘面没变，多读一次库纯属浪费。
+     */
+    const dup = plans.value.find((p) => p.dishId === dish.id && p.meal === meal)
+    if (dup) return dup
+
     const plan: PlanEntry = {
       /*
        * id 用「时间戳 + 随机后缀」而不是自增：

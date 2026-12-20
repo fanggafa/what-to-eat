@@ -1380,6 +1380,15 @@ if (chipCount > 0) {
    */
   {
     await page.goto(BASE + '/#/', { waitUntil: 'networkidle' })
+    /*
+     * 1.16.0（C2）之后，离开转盘页会留下「这一转」的快照，回来时结果卡
+     * 会自动还原。还原的卡片是**带遮罩的浮层**，盖在转盘上 —— 于是这里
+     * 点「盘心」点到的是遮罩，把卡关掉了，一转都没转。
+     *
+     * reload 是最干净的清场：快照活在 pinia 内存里，整页重载即清空。
+     * 不用「有卡就点关闭」是因为那样下一行还会踩到 mask 的过渡动画。
+     */
+    await page.reload({ waitUntil: 'networkidle' })
     await page.waitForTimeout(1800)
     const box = await page.locator('.wheel-wrap canvas').boundingBox()
     if (box) {
@@ -3506,6 +3515,470 @@ await shot('09-recipes-filters')
   check('批量删除落盘（刷新后仍然少一条）', plansPersisted === plansAfter, `刷新后 ${plansPersisted} / 删除后 ${plansAfter}`)
 }
 
+
+// ============================================================
+// 10. 1.16.0 —— 五个「说一套做一套」的地方（C1~C5）
+// ============================================================
+//
+// 这五条都不是新功能，而是「界面上写着 A、实际做的是 B」或者
+// 「同一件事在两个地方标准不同」。共同点是**不报错**：
+// 没有异常、没有白屏、点下去都有反应 —— 只是那个反应不是它承诺的。
+//
+// 每条都先写清楚「原来是什么表现」，否则修完就没人记得为什么有这段断言。
+//
+// ## 三条自律
+//
+// 这一段是插在第 9 节之前的，前面的 1~8 节已经存过便签、加过菜、删过记录。
+// 所以这里**不允许**假设任何全局计数（888 是种子数，但前面的步骤可能已经
+// 加过自建菜），也**不允许**假设便签页上只有自己这几条。一律先量基线再比。
+//
+// 另外，`stores/wheel.ts` 的快照活在 pinia 内存里，跨 `goto` 到 hash 路由
+// 不会清。C1 结束时是从转盘页跳走的，按设计它留下了一份快照 —— 于是 C2
+// 一进页面，上一段的结果卡就已经还原在那儿了，遮住转盘。所以 C2 开头必须
+// `reload()` 把内存状态清干净，否则点「转盘中心」点到的其实是结果卡上的按钮。
+
+// ——— C1：夜宵这一格 ———
+//
+// **结论：这不是 bug，是误报，不修。**
+//
+// 曾经怀疑：结果卡的餐次选择器给出四格（早/午/晚/夜宵），而菜谱数据里
+// 没有任何一道标了夜宵（`mealTimes` 里夜宵 0 条），所以「夜宵」看着像
+// 一个点了没用、或者记进去就丢的选项。
+//
+// 实测下来它是**对的**：点了立刻高亮；记下来之后买菜页的分组标题确实是
+// 「夜宵」，那条记录就在里面；而筛选抽屉里**没有**夜宵（那里由
+// `DISH_MEAL_TIMES` 派生，三餐）。
+//
+// 为什么两处标准不同而都对：筛选问的是「这道菜属于哪几餐」，那是菜品数据；
+// 餐次选择问的是「把这顿饭记到哪一餐」，那是**用户的事**，跟菜有没有那个
+// 标签无关 —— 凌晨两点煮的那碗泡面本来就该记成夜宵。`useMealPlan.ts` 里
+// 对此有完整说明。
+//
+// 所以这里断言的恰恰是「四格都在、夜宵可点、能真的记进夜宵组」，
+// 防止将来有人看到「0 道菜有夜宵」就顺手把这格删掉。
+{
+  await page.goto(BASE + '/#/', { waitUntil: 'networkidle' })
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(1400)
+
+  const c1canvas = page.locator('.wheel-wrap canvas')
+  const c1box = await c1canvas.boundingBox()
+  if (c1box) {
+    await page.mouse.click(c1box.x + c1box.width / 2, c1box.y + c1box.height / 2)
+    await page.waitForTimeout(4300)
+  }
+
+  const mealCells = await page.evaluate(() =>
+    [...document.querySelectorAll('.result__meal')].map((m) => ({
+      text: m.textContent.trim(),
+      disabled: m.disabled,
+      on: m.classList.contains('result__meal--on'),
+    })),
+  )
+  check(
+    'C1 结果卡餐次是四格（含夜宵）',
+    mealCells.map((m) => m.text).join('') === '早餐午餐晚餐夜宵',
+    mealCells.map((m) => m.text).join(' / ') || '(无)',
+  )
+  check(
+    'C1 夜宵不置灰（可以点）',
+    mealCells.length === 4 && mealCells.every((m) => !m.disabled),
+    mealCells.map((m) => `${m.text}:${m.disabled ? '禁用' : '可点'}`).join(' '),
+  )
+
+  const snackCell = page.locator('.result__meal', { hasText: '夜宵' })
+  if ((await snackCell.count()) > 0) {
+    await snackCell.click()
+    await page.waitForTimeout(350)
+    const onNow = await page.evaluate(() =>
+      [...document.querySelectorAll('.result__meal')]
+        .filter((m) => m.classList.contains('result__meal--on'))
+        .map((m) => m.textContent.trim()),
+    )
+    check('C1 点夜宵后只有它高亮', onNow.length === 1 && onNow[0] === '夜宵', onNow.join(' / ') || '(无)')
+
+    /*
+     * 最要紧的一条：选了夜宵、记下来，买菜页里**真的**有一条夜宵。
+     *
+     * 这是 C1 当初被怀疑的全部理由 ——「0 道菜标了夜宵，那这一格记下去
+     * 是不是就丢了」。只断言「能点」不够：点了有高亮、写库却落回别的餐次，
+     * 一样是 bug。
+     */
+    const snackDish = await page.evaluate(
+      () => document.querySelector('.dishcard__name')?.textContent?.trim() ?? '',
+    )
+    await page.locator('.result__save-btn').click()
+    await page.waitForTimeout(1600)
+
+    const landed = await page.evaluate(() => ({
+      hash: location.hash,
+      // 按分组标题找「夜宵」，不取第一组：前面的小节已经记过别的餐次，
+      // MEAL_ORDER 里夜宵排在最后，它不可能是第一组。
+      groups: [...document.querySelectorAll('.meal')].map((g) => ({
+        meal: g.querySelector('.meal__name')?.textContent?.trim() ?? '',
+        names: [...g.querySelectorAll('.plan__name')].map((x) => x.textContent.trim()),
+      })),
+    }))
+    const snackGroup = landed.groups.find((g) => g.meal === '夜宵')
+    check('C1 选夜宵记下来会跳到买菜页', landed.hash.includes('/list'), landed.hash || '(空)')
+    check('C1 买菜页上真有「夜宵」这一组', Boolean(snackGroup), landed.groups.map((g) => g.meal).join(' / ') || '(无分组)')
+    check(
+      'C1 那道菜就在夜宵组里',
+      Boolean(snackGroup) && snackGroup.names.includes(snackDish),
+      `${snackDish} / ${snackGroup ? snackGroup.names.join(' / ') : '(无)'}`,
+    )
+  } else {
+    check('C1 结果卡上有夜宵这一格', false)
+  }
+}
+
+// ——— C2：转出来的结果，去趟买菜页回来就没了 ———
+//
+// 原来：转盘转出结果 → 点「就吃这个！去买菜」→ 到 `/list` 记完 → 按返回。
+// 结果卡没了、「再转一次」按钮也没了，页面退回「点 GO 开始」，
+// 好像从来没转过。
+//
+// 根因：`resultDish` / `hasSpun` / `wheelDishes` 都是页面里的 `ref`，而
+// `App.vue` 用 `<component :key="route.path">`，路径一变整页重挂载。
+//
+// 现在：离开前把「这一转」（盘面 12 道、结果卡、画布角度）存进
+// `stores/wheel.ts`，挂载时取回来并消费一次。角度必须一起还原 ——
+// 否则卡片写着 A、指针指着 B，比不还原更糟。
+//
+// 断言四件事：卡片回来了、按钮回来了、菜没变、盘面像素和离开前**逐字节相同**。
+{
+  // 先 reload 清掉 C1 留下的快照（它在内存里，不会自己过期）
+  await page.goto(BASE + '/#/', { waitUntil: 'networkidle' })
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(1500)
+
+  const staleCard = (await page.locator('.result__save').count()) > 0
+  check('C2 刷新后不该有残留的结果卡', !staleCard, `card=${staleCard}`)
+
+  const c2canvas = page.locator('.wheel-wrap canvas')
+  const c2box = await c2canvas.boundingBox()
+  if (!c2box) {
+    check('C2 转盘上有一张盘', false)
+  } else {
+    await page.mouse.click(c2box.x + c2box.width / 2, c2box.y + c2box.height / 2)
+    await page.waitForTimeout(4300)
+
+    const beforeDish = await page.evaluate(
+      () => document.querySelector('.dishcard__name')?.textContent?.trim() ?? '',
+    )
+    const beforeCard = (await page.locator('.result__save').count()) > 0
+    /*
+     * 用 canvas **内部**像素做指纹，而不是 `locator.screenshot()`。
+     *
+     * 截图会连 DPR 缩放、抗锯齿、以及外层圆角裁切一起拍下来，两次之间
+     * 哪怕内容完全一样也可能差几百字节（实测 193971B vs 194665B）。
+     * `toDataURL` 取的是画布自己画出来的那张位图，逐字节可比。
+     */
+    const c2probe = () =>
+      page.evaluate(() => document.querySelector('.wheel-wrap canvas')?.toDataURL('image/png') ?? '')
+    const beforePng = await c2probe()
+
+    await page.goto(BASE + '/#/list', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(1000)
+    await page.goBack()
+    await page.waitForTimeout(2200)
+
+    const afterDish = await page.evaluate(
+      () => document.querySelector('.dishcard__name')?.textContent?.trim() ?? '',
+    )
+    const afterCard = (await page.locator('.result__save').count()) > 0
+    const afterAgain = (await page.locator('.spin-again').count()) > 0
+    const afterPng = await c2probe()
+
+    check('C2 转完确实有结果卡', beforeCard && Boolean(beforeDish), beforeDish || '(无)')
+    check('C2 从买菜页返回，结果卡还在', afterCard, `card=${afterCard}`)
+    check('C2 返回后还是同一道菜', afterDish === beforeDish, `${beforeDish} → ${afterDish}`)
+    check('C2 返回后「再转一次」还在', afterAgain, `again=${afterAgain}`)
+    /*
+     * 像素逐字节比对：这一条同时锁住「盘面 12 格顺序」和「画布角度」。
+     * 只比菜名的话，角度还原错了也发现不了 —— 而角度一错，
+     * 指针指的就不是卡片上那一道了。
+     */
+    check(
+      'C2 盘面连角度一起还原（画布像素完全相同）',
+      Boolean(beforePng) && beforePng === afterPng,
+      `离开前 ${beforePng.length}B / 返回后 ${afterPng.length}B`,
+    )
+
+    // 结果卡被用户主动关掉之后再离开：按钮该留、盘面该停着，但卡片不弹回来
+    await page.locator('.result__close').click()
+    await page.waitForTimeout(450)
+    await page.goto(BASE + '/#/settings', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(800)
+    await page.goBack()
+    await page.waitForTimeout(1600)
+    const closedCard = (await page.locator('.result__save').count()) > 0
+    const closedAgain = (await page.locator('.spin-again').count()) > 0
+    check('C2 关掉卡片再离开，回来不弹卡片', !closedCard, `card=${closedCard}`)
+    check('C2 关掉卡片再离开，按钮还在', closedAgain, `again=${closedAgain}`)
+  }
+
+  // 没转过就离开再回来：不该凭空冒出一张卡
+  const freshCtx = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  const fresh = await freshCtx.newPage()
+  await fresh.goto(BASE + '/#/', { waitUntil: 'networkidle' })
+  await fresh.waitForTimeout(1600)
+  await fresh.goto(BASE + '/#/settings', { waitUntil: 'networkidle' })
+  await fresh.waitForTimeout(700)
+  await fresh.goBack()
+  await fresh.waitForTimeout(1600)
+  const ghost = await fresh.evaluate(() => ({
+    card: !!document.querySelector('.result__save'),
+    again: !!document.querySelector('.spin-again'),
+  }))
+  check('C2 没转过就离开，回来不冒卡片', !ghost.card && !ghost.again, JSON.stringify(ghost))
+  await freshCtx.close()
+}
+
+// ——— C3：搜索框没有清空按钮 ———
+//
+// 原来：输入框是 `type="search"`。Chromium 会塞一颗**系统自绘**的 ✕
+// （链接蓝，和整站粉调不搭），而 iOS Safari 上这颗按钮**根本不存在**。
+// 也就是说桌面能清、手机上只能一个字一个字删。
+//
+// 现在：`type="text"` + 自绘的 `.search__clear`，两边一样，只在有内容时出现。
+{
+  await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+  await page.waitForSelector('.search__input', { timeout: 20000 })
+  await page.waitForSelector('.recipe', { timeout: 20000 })
+  await page.waitForTimeout(1400)
+
+  const inputType = await page.evaluate(() => document.querySelector('.search__input').type)
+  check('C3 搜索框不再依赖浏览器自绘的清除按钮', inputType === 'text', `type=${inputType}`)
+
+  const emptyHasClear = (await page.locator('.search__clear').count()) > 0
+  check('C3 空搜索框上没有 ✕', !emptyHasClear, `clear=${emptyHasClear}`)
+
+  // 基线按当场量到的算，不写死 888：前面的小节可能加过自建菜
+  const allCards = await page.locator('.recipe').count()
+
+  await page.locator('.search__input').fill('鸡')
+  await page.waitForTimeout(800)
+  const filledHasClear = (await page.locator('.search__clear').count()) > 0
+  const narrowed = await page.locator('.recipe').count()
+  check('C3 输入内容后出现 ✕', filledHasClear, `clear=${filledHasClear}`)
+  check('C3 搜索把列表收窄', narrowed > 0 && narrowed < allCards, `${allCards} → ${narrowed}`)
+  check(
+    'C3 ✕ 有可读的无障碍名字',
+    (await page.locator('.search__clear').getAttribute('aria-label')) === '清空搜索',
+    (await page.locator('.search__clear').getAttribute('aria-label')) || '(无)',
+  )
+
+  await page.locator('.search__clear').click()
+  await page.waitForTimeout(900)
+  const afterClear = await page.evaluate(() => document.querySelector('.search__input').value)
+  const restored = await page.locator('.recipe').count()
+  const clearGone = (await page.locator('.search__clear').count()) === 0
+  check('C3 点 ✕ 清空输入', afterClear === '', `value=${JSON.stringify(afterClear)}`)
+  check('C3 点 ✕ 后列表回到全量', restored === allCards, `${restored} / ${allCards}`)
+  check('C3 清空后 ✕ 自己消失', clearGone, `clear=${!clearGone}`)
+  /*
+   * 清空之后**不该**把焦点抢回输入框：用户点 ✕ 的意思是「算了不搜了」，
+   * 这时在手机上把键盘弹起来是反的。
+   */
+  const focusedAfterClear = await page.evaluate(
+    () => document.activeElement?.classList?.contains('search__input') ?? false,
+  )
+  check('C3 点 ✕ 不把焦点塞回输入框', !focusedAfterClear, `focused=${focusedAfterClear}`)
+
+  // 换一页（喜好页）再验一遍：三页共用同一个组件，标准必须一致
+  await page.goto(BASE + '/#/taste', { waitUntil: 'networkidle' })
+  await page.waitForSelector('.search__input', { timeout: 20000 })
+  await page.waitForTimeout(1500)
+  const tasteAll = await page.locator('.recipe').count()
+  await page.locator('.search__input').fill('不存在的菜名xyz')
+  await page.waitForTimeout(900)
+  /*
+   * 空态不是 `.list` —— 喜好页在 `list.length === 0` 时把整个 `DishList` 换成
+   * 一句 `.small` 提示，取整页文字最稳（各页空态容器类名并不统一，
+   * 而这里要断言的只是「屏幕上有没有说清楚」）。
+   */
+  const noneText = await page.locator('.page').innerText()
+  const tasteHasClear = (await page.locator('.search__clear').count()) > 0
+  await page.locator('.search__clear').click()
+  await page.waitForTimeout(900)
+  const tasteRestored = await page.locator('.recipe').count()
+  check('C3 喜好页也有同款 ✕', tasteHasClear, `clear=${tasteHasClear}`)
+  check('C3 搜不到时说明清楚', /没有|没找到|换个词/.test(noneText), noneText.replace(/\s+/g, ' ').slice(0, 60))
+  check('C3 点 ✕ 后喜好页也回到全量', tasteRestored === tasteAll, `${tasteRestored} / ${tasteAll}`)
+}
+
+// ——— C4：停用的菜和正常菜长得一模一样 ———
+//
+// 原来：把一道菜关掉，菜谱页那张卡**没有任何变化** —— 透明度、字色、描边
+// 全部相同，只有右上角那颗心实心/空心不同。而那是个 17px 的图标，
+// 在一张 132px 高的卡上根本不成判据。后果是：转盘抽不到这道菜，
+// 用户以为是运气，其实是自己以前关掉的。
+//
+// 现在：名字转灰、图标去色、名字旁挂一枚「已停用」。但卡片**仍然可点、
+// 仍然白底** —— 它只是在转盘里不参与，不是坏了。
+{
+  await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+  await page.waitForSelector('.recipe', { timeout: 20000 })
+  await page.waitForTimeout(1800)
+
+  const beforeDim = await page.locator('.dishcard--dimmed').count()
+  check('C4 一开始没有停用标记', beforeDim === 0, `${beforeDim} 张`)
+
+  const targetName = await page.locator('.recipe').first().locator('.dishcard__name').innerText()
+  // 关掉第一道（点心形启停开关）
+  await page.locator('.recipe').first().locator('.seg').click()
+  await page.waitForTimeout(1000)
+
+  await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+  await page.waitForSelector('.recipe', { timeout: 20000 })
+  await page.waitForTimeout(2000)
+
+  const after = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.recipe')]
+    const dim = rows.filter((r) => r.classList.contains('dishcard--dimmed'))
+    const normal = rows.find((r) => !r.classList.contains('dishcard--dimmed'))
+    const nameOf = (r) => r?.querySelector('.dishcard__name')
+    return {
+      dimmedCount: dim.length,
+      total: rows.length,
+      dimName: nameOf(dim[0])?.textContent?.trim() ?? '',
+      dimColor: dim[0] ? getComputedStyle(nameOf(dim[0])).color : '',
+      normalColor: normal ? getComputedStyle(nameOf(normal)).color : '',
+      badge: dim[0]?.querySelector('.dishcard__badge--off')?.textContent?.trim() ?? '',
+      // 卡片本体不该被做灰：它仍然可读、可点
+      cardOpacity: dim[0] ? getComputedStyle(dim[0]).opacity : '',
+      cardBg: dim[0] ? getComputedStyle(dim[0]).backgroundColor : '',
+    }
+  })
+
+  check('C4 停用的菜被标出来了', after.dimmedCount === 1, `${after.dimmedCount} 张`)
+  check('C4 标的是刚关掉那道', after.dimName === targetName, `${targetName} → ${after.dimName}`)
+  check(
+    'C4 名字变灰（和正常卡不同色）',
+    Boolean(after.dimColor) && after.dimColor !== after.normalColor,
+    `${after.dimColor} vs ${after.normalColor}`,
+  )
+  check('C4 有「已停用」字样', after.badge === '已停用', after.badge || '(无)')
+  /*
+   * 卡片本身**不做**半透明：白底 + 淡粉描边压到 0.6 之后描边几乎看不见，
+   * 看起来像渲染没完成，而不是「被停用」。停用是状态，不是坏了。
+   */
+  check('C4 卡片本体不变成半透明', after.cardOpacity === '1', `opacity=${after.cardOpacity}`)
+  check('C4 停用的菜仍然在列表里（不隐藏）', after.total > 0, `${after.total} 道`)
+
+  // 再打开，标记要跟着消失
+  await page.locator('.dishcard--dimmed .seg').first().click()
+  await page.waitForTimeout(1000)
+  const backToNormal = await page.locator('.dishcard--dimmed').count()
+  check('C4 重新启用后标记消失', backToNormal === 0, `${backToNormal} 张`)
+}
+
+// ——— C5：两道一模一样的记录，分不清 ———
+//
+// 原来：同一道菜、同一餐，连记两次会存成两条**完全相同**的便签。
+// 买菜页上两行菜名一样、进度一样、没有任何时间戳 —— 用户既分不清
+// 「这是两次误触」还是「我确实要买两份」，而且食材会被列两遍、勾两次。
+//
+// 现在：`addPlan` 按 `(dishId, meal)` 去重 —— 同一道菜同一餐只留一条。
+// **不同餐次仍然可以各记一条**（中午想吃、晚上也想吃），
+// 这是原注释里唯一正确的那半句，不能一起去掉。
+//
+// ## 为什么挑一道「还没记过」的菜
+//
+// 前面的小节记过便签，买菜页上本来就躺着几条。如果拿第一道菜去测，
+// 基线可能是 1（前面正好记过它），「两次之后还是 1」既能解释成
+// **去重生效**，也能解释成**一次都没记进去** —— 两种结论共用同一组数字，
+// 这个断言就没有判别力。所以先在便签页上找一道绝对没有的菜再动手。
+{
+  await page.goto(BASE + '/#/list', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1300)
+
+  /*
+   * 在菜谱页里找一道「便签里没有」的菜。
+   *
+   * 已记的菜名必须**在买菜页上**读（`.plan__name` 只存在于那一页），
+   * 读出来再拿到菜谱页里比对 —— 反过来在菜谱页上读只会得到空集合，
+   * 于是「第一道」恰好是前面小节已经记过的番茄炒蛋，基线不可能是 0。
+   */
+  const plannedNames = await page.evaluate(() =>
+    [...document.querySelectorAll('.plan__name')].map((x) => x.textContent.trim()),
+  )
+
+  const pickFresh = async () => {
+    await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+    await page.waitForSelector('.recipe', { timeout: 20000 })
+    await page.waitForTimeout(1400)
+    return page.evaluate((planned) => {
+      const taken = new Set(planned)
+      const rows = [...document.querySelectorAll('.recipe')].slice(0, 200)
+      const hit = rows.find((r) => {
+        const n = r.querySelector('.dishcard__name')?.textContent?.trim() ?? ''
+        return n && !taken.has(n)
+      })
+      if (!hit) return null
+      return { name: hit.querySelector('.dishcard__name').textContent.trim() }
+    }, plannedNames)
+  }
+
+  const fresh = await pickFresh()
+  if (!fresh) {
+    check('C5 能找到一道还没记过的菜（前置条件）', false)
+  } else {
+    const dishName = fresh.name
+
+    // 直接按名字定位那一张卡，不依赖「第一道」
+    const cardOf = () => page.locator('.recipe', { has: page.locator(`.dishcard__name:text-is("${dishName}")`) })
+
+    const saveOnce = async () => {
+      const card = cardOf().first()
+      await card.locator('.dishcard__main').click()
+      await page.waitForSelector('.plan-cta__save', { timeout: 20000 })
+      await page.waitForTimeout(500)
+      await page.locator('.plan-cta__save').click()
+      await page.waitForTimeout(900)
+      await page.goBack()
+      await page.waitForSelector('.recipe', { timeout: 20000 })
+      await page.waitForTimeout(500)
+    }
+
+    const rowsOf = async () => {
+      await page.goto(BASE + '/#/list', { waitUntil: 'networkidle' })
+      await page.waitForTimeout(1300)
+      return page.evaluate(
+        (name) =>
+          [...document.querySelectorAll('.plan__name')].filter((x) => x.textContent.trim() === name)
+            .length,
+        dishName,
+      )
+    }
+
+    const base = await rowsOf()
+    check('C5 挑到的菜确实还没记过', base === 0, `${dishName}: ${base} 条`)
+
+    await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+    await page.waitForSelector('.recipe', { timeout: 20000 })
+    await page.waitForTimeout(1200)
+
+    // 同一道菜、同一餐（详情页默认餐次），记两次
+    await saveOnce()
+    const afterOne = await rowsOf()
+
+    await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+    await page.waitForSelector('.recipe', { timeout: 20000 })
+    await page.waitForTimeout(1200)
+    await saveOnce()
+    const afterTwo = await rowsOf()
+
+    check('C5 记一次就有一条', afterOne === 1, `${afterOne} 条`)
+    /*
+     * 关键断言：第二次**不新增**。
+     * 写成 `=== 1` 而不是「没变多」，是因为还要顺带证伪
+     * 「两条都没记进去」—— 那也会让「没变多」成立。
+     */
+    check('C5 同菜同餐记两次仍然只有一条', afterTwo === 1, `1 → ${afterTwo} 条`)
+  }
+}
 
 // 9. 直接打开子页，返回不退出应用
 // 测量对象原先是 /#/pool，该页已删；改用 /#/settings（同样 nav:false + fallback:'/my'）

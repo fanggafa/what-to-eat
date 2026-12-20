@@ -77,6 +77,14 @@ const props = withDefaults(
 
 const router = useRouter()
 
+/*
+ * 停用的菜在这里传 dimmed（1.16.0）。
+ *
+ * 不传的话，停用和启用的卡**完全一样** —— 用户只看见右上角那颗心是空的，
+ * 而那是个 17px 的图标，在一张 132px 高的卡上根本不成判据。
+ * 三页（菜谱 / 收藏 / 喜好）共用这个组件，所以这里传一次三页都有。
+ */
+
 /** 卡片上改完状态后，store 换了对象，视图自己更新 —— 页面不需要接手。 */
 const emit = defineEmits<{ changed: [dish: Dish] }>()
 
@@ -179,6 +187,7 @@ onBeforeUnmount(() => {
       :category-tags="dish.categoryTags"
       :meal-labels="dish.mealTimes.map((m) => MEAL_LABELS[m])"
       :ingredients="dish.ingredientTags"
+      :dimmed="!dish.isEnabled"
       @click="open(dish)"
     >
       <template #action>

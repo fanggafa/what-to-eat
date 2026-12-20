@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import WheelCanvas from '@/components/WheelCanvas.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import FilterDrawer from '@/components/FilterDrawer.vue'
@@ -23,9 +23,11 @@ import {
 import { pickRandom, shuffle } from '@/utils/common'
 import { dishIcon } from '@/utils/dish-icon'
 import { useMealPlan } from '@/composables/useMealPlan'
+import { useWheelStore } from '@/stores/wheel'
 
 const router = useRouter()
 const dishStore = useDishStore()
+const wheelStore = useWheelStore()
 
 const ui = useUiStore()
 
@@ -403,13 +405,72 @@ onMounted(async () => {
   window.addEventListener('resize', resize)
   window.addEventListener('keydown', onKeydown)
   await dishStore.load()
-  primeWheel()
+
+  /*
+   * 先把上一次的转动还回来（1.16.0，C2）。
+   *
+   * 顺序很重要：还原**必须在** `primeWheel()` 之前。`primeWheel()` 的逻辑是
+   * 「盘面有内容就跳过」，所以只要先把快照填进去，它自然什么都不做；
+   * 反过来（先预填再还原）就会白洗一次牌，还得手动覆盖。
+   *
+   * 快照只在「离开这一页」时写，且读一次就清 —— 它不会跨会话留着。
+   */
+  const saved = wheelStore.take()
+  if (saved) {
+    wheelDishes.value = saved.dishes
+    hasSpun.value = true
+    resultDish.value = saved.result
+    /*
+     * 角度要等一帧：此时 `wheelRef` 刚挂上，canvas 还没画过第一帧，
+     * 立刻 setRotation 在部分浏览器里会被随后的首帧 draw 覆盖掉。
+     */
+    await nextTick()
+    wheelRef.value?.setRotation(saved.rotation)
+    requestAnimationFrame(() => wheelRef.value?.setRotation(saved.rotation))
+  } else {
+    primeWheel()
+  }
 })
 
 /*
  * 结果改成浮层之后，出结果不再改变页面高度，原先「出结果就重算直径」的
  * watch 也就不需要了 —— 转盘尺寸现在从第一转到第 N 转完全稳定。
  */
+
+/*
+ * 离开这一页时把「这一转」存下来（1.16.0，C2）。
+ *
+ * 用 `onBeforeRouteLeave` 而不是 `onBeforeUnmount`：卸载钩子跑的时候
+ * 路由已经换了，而这里要读 `wheelRef`（还活着）和当前结果 —— 两者在
+ * 路由离开前都还在，离开后再读就可能读到被清掉的值。
+ *
+ * ## 什么时候存
+ *
+ * 只存**转过、且有过结果**的情况（`hasSpun && wheelDishes.length`）。
+ * 没转过就离开的话，回来时一盘新的随机盘面才是对的 —— 没有什么是
+ * 「该回来」的。
+ *
+ * 结果卡可能已经被用户主动关掉（`resultDish === null`），那时仍然存：
+ * 「再转一次」按钮得留着，盘面也得停在原来那一格，否则用户回来会以为
+ * 自己那几转白转了。
+ */
+onBeforeRouteLeave(() => {
+  if (!hasSpun.value || !wheelDishes.value.length) {
+    /*
+     * 没转过就离开：清掉可能残留的旧快照。
+     *
+     * 不清的话会出现「今天下午转过一次、刚才又进来什么都没转就离开」，
+     * 回来却冒出下午那张卡 —— 而他这次进来根本没转。
+     */
+    wheelStore.clear()
+    return
+  }
+  wheelStore.remember({
+    dishes: [...wheelDishes.value],
+    rotation: wheelRef.value?.getRotation() ?? 0,
+    result: resultDish.value,
+  })
+})
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', resize)

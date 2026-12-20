@@ -37,6 +37,20 @@ const props = withDefaults(
     flat?: boolean
     /** 菜名右侧的小徽标，比如「最佳匹配」 */
     badge?: string
+  /**
+   * 「这道菜被停用了」—— 名字变灰、图标去色、挂一枚灰的「已停用」。
+   *
+   * 1.16.0 之前停用的菜和正常菜**长得一模一样**：菜谱页 888 张卡里
+   * 停用那道没有任何标记，只有右上角那颗心的实心/空心不同 ——
+   * 而那是个 17px 的图标，在一张 132px 高的卡上，用户根本不会拿去当
+   * 「这道菜现在不参与转盘」的判据。结果就是：转盘页抽不到它，
+   * 用户以为是运气，其实是自己以前把它关掉了。
+   *
+   * 为什么不做成整张卡半透明：卡片是白底 + 淡粉描边，压到 0.6 透明度之后
+   * 描边几乎看不见，卡片像「没渲染完」而不是「被停用」。只用文字变色 +
+   * 一枚明确的灰色徽章，比整卡变淡更像一个**状态**而不是一个渲染事故。
+   */
+  dimmed?: boolean
     /**
      * 做法预览（一行一步的多行字符串，由 `utils/dish-text.ts` 的 `stepPreview` 切好）。
      *
@@ -78,7 +92,10 @@ const tone = computed(() => candyTone(props.flavorTags[0] || props.name))
     组件本身不写死卡片外观 —— 但深色模式必须自带背景，
     否则「最佳匹配」四个字找不到对应的底色。
   -->
-  <article class="dishcard" :class="{ 'dishcard--featured': featured, 'dishcard--flat': flat }">
+  <article
+    class="dishcard"
+    :class="{ 'dishcard--featured': featured, 'dishcard--flat': flat, 'dishcard--dimmed': dimmed }"
+  >
     <div class="dishcard__head">
       <span class="dishcard__emoji" :class="`dishcard__emoji--${tone}`">{{ icon }}</span>
 
@@ -86,6 +103,11 @@ const tone = computed(() => candyTone(props.flavorTags[0] || props.name))
         <div class="dishcard__name-row">
           <h2 class="dishcard__name">{{ name }}</h2>
           <span v-if="badge" class="dishcard__badge">{{ badge }}</span>
+          <!--
+            停用徽章用文字而不是只靠变色：颜色是辅助，字才是判据。
+            这条在任何亮度、任何色觉下都能读出来。
+          -->
+          <span v-if="dimmed" class="dishcard__badge dishcard__badge--off">已停用</span>
         </div>
 
         <div v-if="shownCategories.length || flavorTags.length || mealLabels.length" class="dishcard__tags">
@@ -333,6 +355,30 @@ const tone = computed(() => candyTone(props.flavorTags[0] || props.name))
   color: #b9a2a8;
 }
 
+/*
+ * 停用态。
+ *
+ * 只调三处：名字转 --muted、图标压一点并去色、徽章用中性灰。
+ * 卡片底色和描边**不动** —— 它仍然在列表里、仍然可点进去看做法，
+ * 只是不再参与转盘。把整张卡做得像不可用，会让人以为点不开。
+ */
+.dishcard--dimmed .dishcard__name {
+  color: var(--muted);
+}
+
+.dishcard--dimmed .dishcard__emoji {
+  opacity: 0.5;
+  filter: grayscale(0.8);
+}
+
+/*
+ * 中性灰而不是 --primary-soft 粉：这个徽章说的是「不参与」，
+ * 用主题色会让它看起来像一个**推荐**标签。
+ */
+.dishcard__badge--off {
+  background: var(--neutral-fill);
+  color: var(--muted);
+}
 .dishcard--featured .dishcard__badge {
   background: var(--candy-berry);
   color: var(--candy-berry-ink);

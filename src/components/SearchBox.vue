@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import CloseIcon from '@/components/CloseIcon.vue'
+
 /*
  * 搜索框：圆角卡片里一个 🔍 + 一个原生 search input。
  *
@@ -11,6 +13,19 @@
  * 两页真正的差别只有 placeholder 和绑定的变量，所以这两个走 props / v-model。
  */
 const model = defineModel<string>({ required: true })
+
+/**
+ * 清空。
+ *
+ * 只把 model 置空，**不**手动 focus。
+ *
+ * 想当然会写 `input.focus()`（「清空了还想接着搜」），但那会在手机上
+ * 把键盘弹出来 —— 用户点 ✕ 的意思是「算了不搜了」，弹键盘正好反着。
+ * 想接着搜的人接着打字就行：输入框本来就在原地，点一下就有焦点。
+ */
+function clear(): void {
+  model.value = ''
+}
 
 withDefaults(
   defineProps<{
@@ -26,13 +41,43 @@ withDefaults(
 <template>
   <div class="search">
     <span class="search__icon" aria-hidden="true">🔍</span>
+    <!--
+      用 `type="text"` 而不是 `type="search"`（1.16.0）。
+
+      改成 text 是因为：那个 `search` 类型会让 Chromium 在框里塞一颗
+      **系统自绘**的 ✕（实测颜色是链接蓝，和整站的粉调完全不搭），
+      而这颗按钮**在 iOS Safari 上根本不存在**，Android 上也各家一个样。
+      也就是说同一个输入框，桌面和手机看到的不是一个东西。
+
+      现在两边都走我们自己这颗，长得一样、行为一样。
+      代价是要自己写 role="searchbox" 才能让读屏仍然把它当搜索框 ——
+      下面已经补上了。
+    -->
     <input
       v-model="model"
       class="search__input"
-      type="search"
+      type="text"
+      inputmode="search"
+      enterkeyhint="search"
+      role="searchbox"
       :placeholder="placeholder"
       :aria-label="label"
     />
+    <!--
+      清空按钮（1.16.0）。
+
+      只在**有内容时**出现：空框上挂一颗 ✕ 是没有意义的，
+      而且会让搜索框看起来始终有个操作在那儿等着。
+    -->
+    <button
+      v-if="model"
+      type="button"
+      class="search__clear"
+      aria-label="清空搜索"
+      @click="clear"
+    >
+      <CloseIcon :size="11" :weight="2.4" />
+    </button>
   </div>
 </template>
 
@@ -78,5 +123,31 @@ withDefaults(
   outline: none;
   padding: 12px 0;
   background: transparent;
+}
+/*
+ * 清空按钮。
+ *
+ * 22px 直径：它得能被拇指点中，但不能比旁边的图标更显眼 ——
+ * 这是一颗「撤销」，不是主操作。
+ *
+ * 用 --muted 的浅灰底而不是描边：搜索框本身已经有一圈粉描边了，
+ * 里面再套一个描边小圈就是两个框套在一起，看起来像没对齐。
+ */
+.search__clear {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--muted);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.search__clear:active {
+  background: var(--chip-fill);
+  color: var(--text);
 }
 </style>

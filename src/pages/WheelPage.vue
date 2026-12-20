@@ -13,7 +13,6 @@ import ChevronIcon from '@/components/ChevronIcon.vue'
 import CloseIcon from '@/components/CloseIcon.vue'
 import FavoriteToggle from '@/components/FavoriteToggle.vue'
 import { useDishStore, useUiStore } from '@/stores'
-import { useListStore } from '@/stores/list'
 import {
   MEAL_LABELS,
   MEAL_ORDER,
@@ -23,10 +22,10 @@ import {
 } from '@/types'
 import { pickRandom, shuffle } from '@/utils/common'
 import { dishIcon } from '@/utils/dish-icon'
+import { useMealPlan } from '@/composables/useMealPlan'
 
 const router = useRouter()
 const dishStore = useDishStore()
-const listStore = useListStore()
 
 const ui = useUiStore()
 
@@ -141,6 +140,24 @@ function primeWheel(): void {
   const pool = poolDishes.value
   if (!pool.length) return
   wheelDishes.value = shuffle(pool).slice(0, 12)
+}
+
+/**
+ * 只重摆盘面，别的什么都不动（1.15.0）。
+ *
+ * 和 `resetWheel()` 的区别只有一处，但这一处很关键：**结果卡留着**。
+ *
+ * 什么时候用：候选池少了一道菜，而用户正盯着这道菜的卡片 —— 也就是
+ * 在结果卡上把它停用。盘面必须按新池子重摆（否则那一格还在，下一次
+ * 转动仍能停到它，和底部「从 887 道里抽」对不上），但卡片不能收：
+ * 收了之后那颗刚变灰的心连一帧都渲染不出来，用户只看到东西消失了。
+ *
+ * 为什么不像 `primeWheel()` 那样「有内容就跳过」：这里的内容正是要
+ * 丢掉的那批（含刚停用的菜），必须无条件重洗。
+ */
+function reprimeWheel(): void {
+  const pool = poolDishes.value
+  wheelDishes.value = pool.length ? shuffle(pool).slice(0, 12) : []
 }
 
 /**
@@ -275,10 +292,45 @@ function toggleOnlyFavorite(): void {
  * 的一次决定，抽到一道没收过的顺手收下很自然；在这里取消就成了
  * 「刚收下又反悔」，多半是误触。取消归菜谱页 —— 那里一屏能看到全部收藏。
  *
- * 停用不关掉当前这张卡：用户可能只是想让下次别再抽到它，这顿还是想吃。
+ * 停用会让**盘面**重摆（1.15.0），但结果卡留着 —— 那颗心刚变灰，
+ * 用户得看得见自己干了什么。细节见下面函数体里的注释。
  */
 function onDishChanged(fresh: Dish): void {
   resultDish.value = fresh
+  /*
+   * 刚被停用的菜要从盘面上撤下来（1.15.0）。
+   *
+   * 用户在这一版反馈的是「使用逻辑上有很多问题」，这条是实测抓到的：
+   * 在结果卡上把「秋葵拌木耳」关掉，底部提示立刻变成「从全部 887 道里
+   * 随机抽一道」—— 也就是候选池确实少了一道；可盘面 12 格里那道菜还在，
+   * 而且仍然能被下一次转动的指针停到。数字和盘面说的不是同一件事。
+   *
+   * ## 为什么是重摆而不是就地删掉那一格
+   *
+   * `WheelCanvas` 的扇区数决定每格的圆心角，删一格会让剩下 11 格的
+   * 角度全部重算 —— 而转盘此刻正停在某个角度上，扇区边界一动，
+   * 指针指着的那一格就换成了别的菜。用户会看到「我什么都没点，
+   * 结果自己变了」。
+   *
+   * ## 为什么用 `reprimeWheel()` 而不是 `resetWheel()`
+   *
+   * 一开始写的是 `resetWheel()`，实测发现它把结果卡也清了 —— 于是用户
+   * 点完心，屏幕上那道菜直接消失，那颗灰心一帧都没渲染出来，只剩一句
+   * toast。用户看不到「我刚把它关掉了」这个动作的结果，只看到「东西没了」。
+   *
+   * 两件事本来就该分开：
+   *   - `resetWheel()` 是「候选池整体换了一批，旧结果作废」（改筛选、
+   *     换收藏范围），那时卡片确实不该留着；
+   *   - 这里换的只是**一道菜的去留**，而用户正盯着这道菜的卡片。
+   *     盘面按新池子重摆，卡片留着让他看清自己刚做了什么。
+   *
+   * 只对「停用」这么做。收藏不影响候选池（收藏与否都能转），
+   * 那时重摆纯属打断 —— 用户只是顺手收下这道菜，盘面不该跟着晃一下。
+   */
+  if (!fresh.isEnabled) {
+    reprimeWheel()
+    return
+  }
   const i = wheelDishes.value.findIndex((d) => d.id === fresh.id)
   if (i >= 0) wheelDishes.value[i] = fresh
 }
@@ -315,132 +367,26 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && resultDish.value) closeResult()
 }
 
-/**
- * 纯按时钟猜一个餐次。**这只是兜底**，正常情况下走 `recommendMeal`。
+/*
+ * 「记到买菜清单」整套行为搬进了 `composables/useMealPlan.ts`（1.15.0）。
  *
- * 边界取 10 / 15 / 21 点：早餐到十点、午餐到三点、晚餐到九点。
- * 这四个数是「多数人还在吃这一顿」的粗分界，不需要更精确 ——
- * 猜错也只是便签落在隔壁分组，食材一模一样。
+ * 原来这里有三块：`mealByClock`（按时钟猜）、`recommendMeal`（按菜标推荐）、
+ * `saveToList`（写库 + 跳页）。1.15.0 要给菜谱详情页加同一个能力，
+ * 按用户反复说的「功能或者 ui 是一样的，尽量使用一套逻辑代码完成」，
+ * 这三块必须是**同一个实现** —— 抄一份的后果是餐次推荐规则一改，
+ * 转盘上猜得准、详情页还按老规则猜。
+ *
+ * 这一页现在只负责喂数据（`resultDish`）和决定去哪（`to: '/list'`）。
  */
-function mealByClock(): MealTime {
-  const h = new Date().getHours()
-  if (h < 10) return 'breakfast'
-  if (h < 15) return 'lunch'
-  if (h < 21) return 'dinner'
-  return 'snack'
-}
-
-/**
- * 「就吃这个！去买菜」：把这道菜记进清单，然后**真的送到买菜页**。
- *
- * 餐次按这道菜的推荐值给初值，用户点一下就能改 —— 弹一个「请选择餐次」
- * 的对话框太重了，多数时候猜得对。猜错也只是便签分组位置不对，
- * 食材一模一样，不值得为它多一次点击。
- *
- * ## 1.14.3 起：记完直接跳过去
- *
- * 用户原话：「去买菜改成就吃这个!去买菜,点击后跳转到买菜页，
- * 并展开对应的菜品清单」。
- *
- * 原先点完只是往库里记一条、弹个 toast、把卡收起来 ——
- * 用户还站在转盘页上，得自己再点底部导航去「买菜」，再自己找到那道菜、
- * 再点开它。转盘替人做了决定，却在最后一步把活又交回给他。
- *
- * 现在一气做完：记下 → 跳到 `/list` → 那边按 `?open=<planId>` 自动展开
- * 这道菜的清单并滚到它。整条路径从「今天吃什么」直达「要买哪几样」，
- * 中间不用再点一下。
- *
- * 顺序仍然重要：先置 `savedPlanId`（按钮立刻变成不可点的「已记下」，
- * 挡住跳转前那几帧里的第二下），再关卡片，最后跳页。反过来的话，
- * 按钮还是「就吃这个！去买菜」的实心态，连点两下会记进两条 ——
- * `addPlan` 是刻意不去重的（中午晚上都想吃），挡不住重复。
- */
-async function saveToList(): Promise<void> {
-  const dish = resultDish.value
-  if (!dish || savedPlanId.value) return
-  let planId = ''
-  try {
-    const plan = await listStore.addPlan(
-      { id: dish.id, name: dish.name, prep: dish.prep, ingredientTags: dish.ingredientTags },
-      pickedMeal.value,
-    )
-    planId = plan.id
-    savedPlanId.value = plan.id
-  } catch {
-    ui.showToast('记录失败，请重试')
-    return
-  }
-  closeResult()
-  /*
-   * 用 `router.push` 而不是 `replace`：买菜页是底部导航上的正式一页，
-   * 从它返回应该回到转盘（用户刚在转盘做的决定），而不是跳过转盘。
-   *
-   * `?open=` 只带一个 plan id，买菜页解析完就把它当作「要展开的那条」；
-   * 具体怎么用见 `ShoppingPage` 的 `focusPlanId`。
-   */
-  await router.push({ path: '/list', query: { open: planId } })
-}
-/**
- * 「记到哪一餐」的默认值：**先看这道菜适合哪一餐，再看现在几点**。
- *
- * 用户原话：「餐断要根据菜谱有个默认高亮推荐，优化」。
- *
- * ## 原来为什么是错的
- *
- * 原来只有 `mealByClock()` 一个信号源 —— 纯按当前时钟猜，完全不看抽到的是
- * 哪道菜。实测这个错得很实在：
- *
- * 一天里 21:00 之后打开结果卡，默认高亮的是**夜宵**，而全库 **888 道菜里
- * 没有一道标了夜宵**（`mealTimes` 分布：午餐+晚餐 576、早餐+午餐 174、
- * 早餐 47、晚餐 37、早餐+晚餐 34、三餐 17、午餐 3 —— 夜宵 **0** 道）。
- * 也就是说晚间打开这张卡，默认选中的那一格**必然是一道菜都不对的**，
- * 用户每次都得自己改一下才敢点「记下来」。
- *
- * 白天也不准：抽到「水果燕麦酸奶杯」（只有早餐）却在下午三点看到
- * 默认高亮「午餐」，点下去就记进了午餐便签。
- *
- * ## 现在的顺序
- *
- * 1. 这道菜**没标餐次**（用户自建菜没填）→ 按时钟猜，也就是原行为。
- * 2. 当前时段正好在菜标里 → 就用它。
- * 3. 否则在菜标里取**离当前时段最近的那一顿**：把四餐排成一条时间线，
- *    取当前时段之前最近的一顿；如果菜标全在之后（比如下午抽到只有晚餐的菜），
- *    取最早的那一顿。
- *
- * 第 3 条是关键，一开始写成「取菜标的第一个」是错的：晚上九点抽到
- * 「午餐+晚餐」的菜，会因为数组里午餐在前而默认到**午餐**，
- * 明明晚餐离得更近。也不能用 `mealTimes` 里存的原顺序 —— 那只是写入时的
- * 偶然结果，同一个组合可能存成 `['dinner','lunch']` 也可能反过来，
- * 两道一样的菜会给出不同的默认值。
- *
- * 不做「按菜过滤掉不合适的格子」：四个餐次整整齐齐排着才好读，
- * 少一格会让这一行忽长忽短（而且用户可能就想把它记到夜宵）。
- * 推荐是**高亮**，不是**限制**。
- */
-function recommendMeal(dish: Dish | null): MealTime {
-  const clock = mealByClock()
-  const marked = dish?.mealTimes ?? []
-  if (!marked.length) return clock
-  if (marked.includes(clock)) return clock
-
-  const at = MEAL_ORDER.indexOf(clock)
-  // 时间线顺序取 `MEAL_ORDER`（早 → 午 → 晚 → 夜宵），不是 `mealTimes` 的存储顺序
-  const inOrder = MEAL_ORDER.filter((m) => marked.includes(m))
-  if (!inOrder.length) return clock
-
-  // 当前时段之前最近的一顿；全在之后就用最早的一顿
-  const before = inOrder.filter((m) => MEAL_ORDER.indexOf(m) <= at)
-  return before.length ? before[before.length - 1] : inOrder[0]
-}
-
-const pickedMeal = ref<MealTime>(mealByClock())
-const savedPlanId = ref<string | null>(null)
+const {
+  pickedMeal,
+  savedPlanId,
+  resetMeal,
+  pickMeal,
+  saveToList,
+} = useMealPlan(() => resultDish.value)
 
 const mealOptions = MEAL_ORDER
-
-function pickSaveMeal(meal: MealTime): void {
-  pickedMeal.value = meal
-}
 
 /**
  * 转出新的结果时清掉上一条的「已记下」状态，否则按钮会一直是灰的。
@@ -450,8 +396,7 @@ function pickSaveMeal(meal: MealTime): void {
  * 高亮还停在早餐上，点「记下来」就记错了餐。
  */
 function resetSaveState(): void {
-  savedPlanId.value = null
-  pickedMeal.value = recommendMeal(resultDish.value)
+  resetMeal()
 }
 onMounted(async () => {
   resize()
@@ -698,7 +643,7 @@ onBeforeUnmount(() => {
                     :class="{ 'result__meal--on': meal === pickedMeal }"
                     :aria-pressed="meal === pickedMeal"
                     :disabled="!!savedPlanId"
-                    @click="pickSaveMeal(meal)"
+                    @click="pickMeal(meal)"
                   >
                     {{ MEAL_LABELS[meal] }}
                   </button>
@@ -708,7 +653,7 @@ onBeforeUnmount(() => {
                   class="btn result__save-btn"
                   :class="savedPlanId ? 'result__save-btn--done' : 'result__save-btn--idle'"
                   :disabled="!!savedPlanId"
-                  @click="saveToList"
+                  @click="saveToList()"
                 >
                   {{ savedPlanId ? '已记下' : '就吃这个！去买菜' }}
                 </button>

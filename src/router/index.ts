@@ -23,7 +23,7 @@ const routes: RouteRecordRaw[] = [
     path: '/recipes',
     name: 'recipes',
     component: () => import('@/pages/RecipesPage.vue'),
-    meta: { nav: true, title: '菜谱' },
+    meta: { nav: true, title: '菜谱', ownScroll: true },
   },
   {
     path: '/recipes/:id/edit',
@@ -59,13 +59,13 @@ const routes: RouteRecordRaw[] = [
     path: '/favorites',
     name: 'favorites',
     component: () => import('@/pages/FavoritesPage.vue'),
-    meta: { nav: false, title: '收藏管理', fallback: '/my' },
+    meta: { nav: false, title: '收藏管理', fallback: '/my', ownScroll: true },
   },
   {
     path: '/taste',
     name: 'taste',
     component: () => import('@/pages/TastePage.vue'),
-    meta: { nav: false, title: '喜好管理', fallback: '/my' },
+    meta: { nav: false, title: '喜好管理', fallback: '/my', ownScroll: true },
   },
   {
     path: '/settings',
@@ -79,7 +79,16 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({
   history: createWebHashHistory(),
   routes,
-  scrollBehavior() {
+  /*
+   * 默认换页归零。
+   *
+   * `ownScroll: true` 的页面（菜谱 / 收藏管理 / 喜好管理）返回 `false`：
+   * 这几页是几百上千行的长列表，位置由 `useScrollMemory` 自己管
+   * （它要等 IndexedDB 读完、文档长够高才滚得动，同步滚在这里只会被夹回 0）。
+   * 这里再滚一次 top:0，就会把它刚恢复的位置冲掉。
+   */
+  scrollBehavior(to) {
+    if (to.meta.ownScroll === true) return false
     return { top: 0 }
   },
 })

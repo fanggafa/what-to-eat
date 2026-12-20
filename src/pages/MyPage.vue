@@ -226,7 +226,18 @@ function onSuggestedChanged(fresh: Dish): void {
       收藏卡还多一条细进度条：N 个收藏在 M 道菜里占多少，比单纯一个数字有信息量。
     -->
     <section class="stats">
-      <router-link to="/recipes" class="stat card">
+      <!--
+        两张卡的落点（1.15.0）。
+
+        用户原话（这一版的开场）：「使用逻辑上有很多问题，帮我优化」。
+        最典型的一条：这两张卡原来**都**指向 `/recipes`。点「收藏菜谱 0」
+        进的是全部 888 道菜的列表，点「能转的菜 887」进的还是那一页 ——
+        数字说的是两件不同的事，落点却是同一个地方，用户点完会以为自己看错了。
+
+        现在各自指向对应的管理页：收藏 → 收藏管理，能转/停用 → 喜好管理。
+        那两页正是 1.14.3 为这两个数字建的，卡片的数字和页面的内容这才对得上。
+      -->
+      <router-link to="/favorites" class="stat card">
         <span class="stat__head">
           <span class="stat__label">收藏菜谱</span>
           <span class="stat__icon" aria-hidden="true">★</span>
@@ -240,7 +251,7 @@ function onSuggestedChanged(fresh: Dish): void {
         </span>
       </router-link>
 
-      <router-link to="/recipes" class="stat card">
+      <router-link to="/taste" class="stat card">
         <span class="stat__head">
           <span class="stat__label">能转的菜</span>
           <span class="stat__icon stat__icon--mint" aria-hidden="true">◎</span>

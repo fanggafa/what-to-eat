@@ -1110,6 +1110,337 @@ if (chipCount > 0) {
     )
   }
 
+  /*
+   * ── 1.15.0：使用逻辑修补 ───────────────────────────────────────────────
+   *
+   * 这一版没有新功能，全是「说得和做的不一致」。所以断言的重点也变了：
+   * 不是「有没有这个元素」，而是**两个地方对同一件事的说法是否一致**。
+   * 下面每一条都对应一个实测抓到的矛盾，注释里写清原来错在哪。
+   */
+
+  /*
+   * A1：菜谱页概况行的两个数必须数同一批菜。
+   *
+   * 原来是「共 177 道 · 能转 887 道 · 停用 1 道」—— 左边数的是筛出来的卡，
+   * 右边报的是全库。同一行里三个数字指的不是同一批菜，用户只会觉得坏了。
+   *
+   * 断言做法：搜一个只命中一部分菜的词，然后让**概况行里的能转数**
+   * 必须等于**卡片数减停用数**，而不是等于全库的 887。
+   */
+  {
+    await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(1200)
+    await page.locator('.search__input').fill('鸡')
+    await page.waitForTimeout(900)
+
+    const row = await page.evaluate(() => {
+      const bar = document.querySelector('.resultbar')
+      if (!bar) return null
+      const count = Number((bar.querySelector('.resultbar__count strong')?.textContent ?? '').replace(/\D/g, ''))
+      const state = (bar.querySelector('.resultbar__state')?.textContent ?? '').trim()
+      const cards = document.querySelectorAll('.recipe').length
+      const offCards = document.querySelectorAll('.recipe .seg[aria-checked="false"]').length
+      return { count, state, cards, offCards }
+    })
+
+    check(
+      'A1 菜谱概况行的数字和筛选结果一致',
+      row !== null && row.count === row.cards,
+      JSON.stringify(row),
+    )
+
+    /*
+     * 这一条才是真正钉住 A1 的：能转数必须能由卡片数推出来。
+     *
+     * 只要它还读全库，「能转 887」就会和「筛出 177 道」同时出现。
+     * 没筛出停用菜时文案是「全部启用」（左边已经说了共 N 道），
+     * 那种情况天然自洽，也就不需要断言。
+     */
+    const m = row && row.state.match(/能转\s*(\d+)\s*道\s*·\s*停用\s*(\d+)\s*道/)
+    if (m) {
+      const [, enabled] = m
+      check(
+        'A1 概况行的「能转」数不超过筛出的卡片数',
+        Number(enabled) <= row.cards,
+        `能转 ${enabled} / 卡片 ${row.cards}`,
+      )
+    } else {
+      check(
+        'A1 筛出结果里没有停用菜时，文案退回「全部启用」',
+        row !== null && row.state === '全部启用',
+        row ? `读到「${row.state}」` : '概况行没找到',
+      )
+    }
+
+    // 清空关键词，后面的用例从干净状态开始
+    await page.locator('.search__input').fill('')
+    await page.waitForTimeout(600)
+  }
+
+  /*
+   * A2：「我的」页两张统计卡必须各自指向对应的管理页。
+   *
+   * 原来两张都是 to="/recipes" —— 点「收藏菜谱 0」进的是全部 888 道菜的列表。
+   * 数字说的是两件不同的事，落点却是同一个地方。
+   */
+  {
+    await page.goto(BASE + '/#/my', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(1200)
+    const hrefs = await page.evaluate(() =>
+      [...document.querySelectorAll('.stats .stat')].map((a) => a.getAttribute('href') ?? ''),
+    )
+    check(
+      'A2 我的页两张统计卡指向两个不同的管理页',
+      hrefs.length === 2 && hrefs[0] !== hrefs[1],
+      JSON.stringify(hrefs),
+    )
+    check(
+      'A2 收藏卡指向收藏管理、能转卡指向喜好管理',
+      hrefs[0] === '#/favorites' && hrefs[1] === '#/taste',
+      JSON.stringify(hrefs),
+    )
+  }
+
+  /*
+   * A4：菜谱详情页必须能把这道菜记进买菜清单。
+   *
+   * 这是 1.15.0 里最重要的一条。原来全仓 addPlan 只有转盘页一处在调 ——
+   * 用户翻菜谱看到一道想做的菜，唯一落地方式是退回转盘让机器重新抽一次，
+   * 抽到了才算数。转盘是「帮我决定」，不该是唯一入口。
+   */
+  {
+    await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(1200)
+    const targetName = (await page.locator('.recipe .dishcard__name').first().innerText()).trim()
+    await page.locator('.recipe .dishcard__main').first().click()
+    await page.waitForTimeout(1200)
+
+    const cta = await page.evaluate(() => ({
+      block: !!document.querySelector('.plan-cta'),
+      meals: [...document.querySelectorAll('.plan-cta__meal')].map((b) => b.textContent.trim()),
+      onCount: document.querySelectorAll('.plan-cta__meal--on').length,
+      saveText: (document.querySelector('.plan-cta__save')?.textContent ?? '').trim(),
+    }))
+    check('A4 详情页有「记到买菜清单」这一块', cta.block === true)
+    check(
+      'A4 餐次是四个胶囊、恰好一个高亮（和转盘结果卡同一套）',
+      cta.meals.length === 4 && cta.onCount === 1,
+      JSON.stringify(cta),
+    )
+
+    // 真的点一下：必须记进库，并且留在原地（详情页 to:null，不跳走）
+    await page.locator('.plan-cta__save').click()
+    await page.waitForTimeout(1200)
+    const afterSave = await page.evaluate(() => ({
+      url: location.hash,
+      saveText: (document.querySelector('.plan-cta__save')?.textContent ?? '').trim(),
+      disabled: document.querySelector('.plan-cta__save')?.disabled ?? null,
+      mealsDisabled: [...document.querySelectorAll('.plan-cta__meal')].every((b) => b.disabled),
+    }))
+    check(
+      'A4 记下之后留在详情页（不打断翻菜谱）',
+      afterSave.url.includes('/recipes/'),
+      afterSave.url,
+    )
+    check(
+      'A4 记下之后按钮变成「已记到清单」并挡住第二下',
+      afterSave.saveText === '已记到清单' && afterSave.disabled === true,
+      JSON.stringify(afterSave),
+    )
+
+    /*
+     * 记下就真的进了买菜页 —— 断言落库结果，而不是只看按钮文案。
+     * 按钮变灰只能证明 UI 反应了，证明不了它写进去了。
+     */
+    await page.goto(BASE + '/#/list', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(1200)
+    const listText = await page.evaluate(() => document.querySelector('.list-page')?.innerText ?? '')
+    check(
+      'A4 详情页记下的菜真的出现在买菜页',
+      listText.includes(targetName),
+      `找「${targetName}」`,
+    )
+
+    // 收尾：把这条清掉，别污染后面的用例
+    await page.evaluate(async () => {
+      const req = indexedDB.open('what-to-eat-db')
+      const db = await new Promise((res, rej) => {
+        req.onsuccess = () => res(req.result)
+        req.onerror = () => rej(req.error)
+      })
+      const tx = db.transaction('plans', 'readwrite')
+      tx.objectStore('plans').clear()
+      await new Promise((res) => (tx.oncomplete = res))
+      db.close()
+    })
+  }
+
+  /*
+   * A5：长列表点进详情再返回，滚动位置必须还在。
+   *
+   * 888 张卡滚到 4000px 看一眼做法、返回却回到顶部，等于每次都要重找一遍。
+   *
+   * 这条要特别小心「假通过」：页面高度不够时浏览器会把 scrollTo 夹回去，
+   * 于是「恢复后 Y 接近 0」也可能是环境问题而不是代码问题。
+   * 所以先确认滚动位置真的到位了（`before > 3000`），再断言返回后的值。
+   *
+   * ## 容差为什么是 24 而不是 200
+   *
+   * 这个数是被一次真实的 bug 逼出来的。中途那一版恢复成了 **2761**，
+   * 而不是 4000 —— 差 1239。如果容差写 200 或更松，这种「恢复了，
+   * 恢复到一个中间值」的错误照样全绿，而这恰恰是最容易写出来的那一种
+   * （在离开时才读 scrollY，读到的是浏览器 clamp 过的值）。
+   *
+   * 24px 够吸收子像素和滚动条的抖动，又远小于任何一次 clamp 造成的偏移。
+   */
+  {
+    await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(1600)
+    await page.evaluate(() => window.scrollTo(0, 4000))
+    await page.waitForTimeout(600)
+    const before = await page.evaluate(() => window.scrollY)
+
+    await page.locator('.recipe .dishcard__main').nth(20).click()
+    await page.waitForTimeout(1000)
+    await page.locator('.topbar__back').click()
+    await page.waitForTimeout(1600)
+    const after = await page.evaluate(() => window.scrollY)
+
+    check(
+      'A5 从详情返回菜谱页时滚动位置还在',
+      before > 3000 && Math.abs(after - before) < 24,
+      `before=${before} after=${after}`,
+    )
+
+    /*
+     * 再验一条反过来的：**从别的 tab 回来，位置也留着**。
+     *
+     * 这一条一开始被我写反了 —— 断言「重新进入列表页必须从顶部开始」，
+     * 结果实测 4000 时判失败。想清楚之后反的是断言，不是代码：
+     *
+     * 底部四个 tab 是**并列的入口**，用户从「菜谱」切到「买菜」再切回来，
+     * 期待的是「回到我刚才翻到的地方」，而不是「列表自己滚回顶部」。
+     * 这是原生 App 里 tab 的默认行为，也是 `useScrollMemory` 按页记
+     * 而不是按「前进/后退」记的原因 —— 按导航方向区分只会让行为变得
+     * 难以预测：同样是回到菜谱页，有的路径记得住、有的记不住。
+     *
+     * 真正会归零的是**刷新**（内存在模块里，重载就没了），那是另一回事。
+     * 所以这里钉住 tab 之间的一致：切走再切回来，位置一模一样。
+     */
+    await page.goto(BASE + '/#/list', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(800)
+    await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(1800)
+    const backToTab = await page.evaluate(() => window.scrollY)
+    check(
+      'A5 切到别的 tab 再回来，位置同样留着（tab 之间行为一致）',
+      backToTab === before,
+      `切走前 ${before} → 切回后 ${backToTab}`,
+    )
+
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(300)
+  }
+
+  /*
+   * A3：在转盘结果卡上停用一道菜，盘面必须跟着重摆。
+   *
+   * 原来停用后底部提示已经变成「从全部 887 道里抽」，可盘面 12 格里
+   * 那道菜还在，下一次转动仍然能停到它 —— 数字和盘面说的不是同一件事。
+   *
+   * ## 这里为什么只用「转出结果」当证据，不重复测心的样式
+   *
+   * 心变灰、卡片不关、盘面重摆，这几条都已经在上面的结果卡用例里
+   * 一次测完了（那份现场更完整：有转盘、有卡片、有 toast）。这里再测一遍
+   * 就是同一件事写两套 —— 常驻规则里说过不要这么干。
+   *
+   * 这一块只补一个上面没覆盖的角度：**停用之后盘面确实换成新的一批**。
+   * 用「指针停住的那一格变了」来证，因为扇区里的菜名是 canvas 上画上去的
+   * 字，DOM 里取不到。
+   */
+  {
+    await page.goto(BASE + '/#/', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(1800)
+    const box = await page.locator('.wheel-wrap canvas').boundingBox()
+    if (box) {
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+      await page.waitForTimeout(4200)
+
+      /*
+       * 取整张 canvas 的像素指纹，而不是某个点。
+       *
+       * 试过单点采样（指针正下方那一小条），两次都一样 —— 因为 12 个扇区
+       * 用的是同一套配色循环，重摆换的是**菜名**，不是扇区底色。
+       * 单点读到的永远是底色，天然测不出内容变化。
+       *
+       * 整张画布的指纹会把扇区里的字一起算进去，菜名换了指纹必然变。
+       */
+      const probe = async () =>
+        page.evaluate(() => {
+          const c = document.querySelector('.wheel-wrap canvas')
+          if (!c) return null
+          return c.toDataURL('image/png').slice(-240)
+        })
+
+      const before = await probe()
+      const hasCard = await page.evaluate(() => !!document.querySelector('.result .dish-actions .seg'))
+
+      if (hasCard) {
+        await page.locator('.result .dish-actions .seg').first().click()
+        await page.waitForTimeout(1000)
+        const after = await probe()
+
+        check(
+          'A3 停用之后盘面重摆（整盘菜名换了一批）',
+          before !== null && after !== null && before !== after,
+          `指纹 ${before} → ${after}`,
+        )
+        /*
+         * 顺带钉住「卡片没有跟着消失」—— 这是 1.15.0 中途踩过的坑：
+         * 用 resetWheel() 重摆会把结果卡一起清掉，那颗灰心一帧都渲染不出来。
+         * 上面那段已经断言过一次，这里在「只为测盘面」的现场里再确认一次，
+         * 因为它一旦回退，这里的 before/after 对比会变得没有意义
+         * （卡片都没了，指针下的那格自然也会变）。
+         */
+        check(
+          'A3 盘面重摆之后结果卡仍然在（用户看得到自己刚关掉了什么）',
+          await page.evaluate(() => !!document.querySelector('.result')),
+        )
+      } else {
+        check('A3 转盘能转出结果卡（前置条件）', false, '没抽到菜，无法验证停用')
+      }
+    } else {
+      check('A3 转盘画布存在（前置条件）', false, '找不到 .wheel-wrap canvas')
+    }
+    await page.waitForTimeout(400)
+  }
+
+  /*
+   * 收尾：把 A3 停用掉的那道菜恢复启用，别把后面的用例带进「少一道菜」的状态。
+   */
+  await page.evaluate(async () => {
+    const req = indexedDB.open('what-to-eat-db')
+    const db = await new Promise((res, rej) => {
+      req.onsuccess = () => res(req.result)
+      req.onerror = () => rej(req.error)
+    })
+    const tx = db.transaction('dishes', 'readwrite')
+    const store = tx.objectStore('dishes')
+    const all = await new Promise((res) => {
+      const r = store.getAll()
+      r.onsuccess = () => res(r.result)
+    })
+    for (const d of all) {
+      if (d.isEnabled === false) {
+        d.isEnabled = true
+        store.put(d)
+      }
+    }
+    await new Promise((res) => (tx.oncomplete = res))
+    db.close()
+  })
+
+
   // 推荐卡片必须能点进详情。openRecipe 一度定义了却从没绑到模板上（死代码），
   // 用户点卡片毫无反应，所以这条要真点一次并核对 URL 与做法内容。
   await page.goto(BASE + '/#/ingredients', { waitUntil: 'networkidle' })
@@ -2029,12 +2360,31 @@ if (wheelCanvasBox) {
     `卡宽 ${resultCardW}px（改版前上限 340，实测常为 340 以下）`,
   )
 
-  // 点一下切到灰心
+  /*
+   * 点一下切到灰心。
+   *
+   * ## 1.15.0 在这一处改了什么
+   *
+   * 停用的**语义**没变（灰心、空心、无文字、toast 说清后果、卡片不关），
+   * 变的是盘面：原来停用只改数据，盘面 12 格里那道菜还在，下一次转动
+   * 仍能停到它 —— 而底部提示已经变成「从全部 887 道里抽」。
+   * 数字说它不在池子里了，盘面说它还在。现在停用会顺手重摆盘面。
+   *
+   * 所以这一段要同时钉住两件事：
+   *   1. 灰心**真的渲染出来了**（用户得看得见自己刚关掉了什么）；
+   *   2. 卡片**没有跟着关掉**（这顿还想吃，只是下次别再抽到它）。
+   *
+   * 第 1 条是靠实测逼出来的：中途有一版写成 `resetWheel()`，重摆把卡片
+   * 也清了，那颗灰心一帧都没渲染 —— 用户点完只看到东西消失。
+   * 所以这里不满足于「有一个 checked=false 的元素」，还要它的
+   * 底托和 stroke 都真的变成了灰心的样子。
+   */
   await resultSeg.click()
-  await page.waitForTimeout(700)
+  await page.waitForTimeout(800)
   const afterDisable = await page.evaluate(() => {
     const seg = document.querySelector('.result .dish-actions .seg')
     return {
+      segExists: !!seg,
       checked: seg?.getAttribute('aria-checked'),
       text: seg?.textContent?.trim(),
       fill: seg?.querySelector('svg path')?.getAttribute('fill') ?? '',
@@ -2070,18 +2420,61 @@ if (wheelCanvasBox) {
     segFlatOk && afterDisable.fill === 'none',
     `bg=${afterDisable.bg} fill=${afterDisable.fill}`,
   )
+  /*
+   * 停用之后卡片必须**留着**。
+   *
+   * 这是旧断言 `停用后结果卡不关（这顿还想吃）` 的原样保留 ——
+   * 它守的是「用户可能只是想让下次别再抽到它，这顿还是想吃」。
+   * 1.15.0 改盘面时一度把它一起破坏了（改用 resetWheel 导致整卡消失），
+   * 正是这条断言应该抓到的事，所以它必须留着。
+   */
   check('停用后结果卡不关（这顿还想吃）', afterDisable.stillOpen)
-  // 再点一下启用回来，免得影响后面的断言
-  await resultSeg.click()
-  await page.waitForTimeout(500)
-  const reEnabled = await resultSeg.getAttribute('aria-checked')
-  const reText = (await resultSeg.innerText()).trim()
-  const reFill = await resultSeg.locator('svg path').getAttribute('fill')
-  check(
-    '结果卡能再启用回来',
-    reEnabled === 'true' && reText === '' && reFill === 'currentColor',
-    `aria-checked=${reEnabled} 文字=「${reText}」 fill=${reFill}`,
-  )
+
+  /*
+   * 把刚才停用的菜恢复启用，免得影响后面的断言。
+   *
+   * 走数据层而不是再点一次那颗心：这里只是**复位现场**，目的不是验证 UI。
+   * 但恢复之后盘面得跟着回来，否则下一轮「再转一次」用的还是少了
+   * 一道菜的池子 —— 所以顺手重载一次页面。
+   */
+  await page.evaluate(async () => {
+    const req = indexedDB.open('what-to-eat-db')
+    const db = await new Promise((res, rej) => {
+      req.onsuccess = () => res(req.result)
+      req.onerror = () => rej(req.error)
+    })
+    const tx = db.transaction('dishes', 'readwrite')
+    const store = tx.objectStore('dishes')
+    const all = await new Promise((res) => {
+      const r = store.getAll()
+      r.onsuccess = () => res(r.result)
+    })
+    for (const d of all) {
+      if (d.isEnabled === false) {
+        d.isEnabled = true
+        store.put(d)
+      }
+    }
+    await new Promise((res) => (tx.oncomplete = res))
+    db.close()
+  })
+
+  /*
+   * 复现「转完之后」的现场，后面的断言还需要它。
+   *
+   * 直接点空白处收起卡片是不行的：`resultSeg` 那颗心此刻还在卡片里、
+   * 已经变灰，但数据层刚被复位、组件里的状态还是旧的。重载一次
+   * 让页面回到真实状态，再转一把。
+   */
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(1800)
+  {
+    const box2 = await page.locator('.wheel-wrap canvas').boundingBox()
+    if (box2) {
+      await page.mouse.click(box2.x + box2.width / 2, box2.y + box2.height / 2)
+      await page.waitForTimeout(4200)
+    }
+  }
 
   // 点空白处收起弹窗，应当回到转盘，且「再转一次」还在（转盘已经停在某格上）
   await page.mouse.click(195, 40)

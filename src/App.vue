@@ -12,10 +12,23 @@ const showNav = computed(() => route.meta.nav === true)
 const updateDismissed = ref(false)
 const { needRefresh, updateServiceWorker } = useRegisterSW()
 
+/*
+ * 换页归零（1.12.0），1.15.0 加了一个例外。
+ *
+ * 归零本身是对的：从「买菜」点到「菜谱」，当然要从头看。
+ *
+ * 但 **「返回」也被它一并归零了**，这才是 bug：888 张卡的菜谱页滚到
+ * 4000px，点进一道菜看做法、点返回，会回到列表顶部 —— 前面找的位置白找了。
+ * 在它眼里「换到新页」和「退回原页」没有区别。
+ *
+ * 现在让出 `meta.ownScroll` 的页面：那几个长列表页自己用
+ * `useScrollMemory` 管位置（滚动时记、挂载后等文档够高再滚回去）。
+ * 这里只管其余的页面 —— 各归各的，不会一个滚上去一个拉下来。
+ */
 watch(
   () => route.fullPath,
   () => {
-    window.scrollTo({ top: 0 })
+    if (route.meta.ownScroll !== true) window.scrollTo({ top: 0 })
   },
 )
 

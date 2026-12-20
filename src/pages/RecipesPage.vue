@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { storeToRefs } from 'pinia'
 import { useDishStore } from '@/stores'
 import { type Dish, type WheelFilters } from '@/types'
 import { matchesDish } from '@/utils/filter'
@@ -10,9 +9,19 @@ import PageHead from '@/components/PageHead.vue'
 import SearchBox from '@/components/SearchBox.vue'
 import FilterBar from '@/components/FilterBar.vue'
 import ResultBar from '@/components/ResultBar.vue'
+import { useScrollMemory } from '@/composables/useScrollMemory'
 import FilterDrawer from '@/components/FilterDrawer.vue'
 
 const dishStore = useDishStore()
+
+/*
+ * 返回本页时把滚动位置放回去（1.15.0）。
+ *
+ * 888 张卡滚到哪儿、点进详情看一眼做法、再返回 —— 原来会回到顶部，
+ * 前面找的位置全白费。行为在 composable 里（和收藏/喜好两页共用一份），
+ * 这里只声明「本页要记位置」。
+ */
+useScrollMemory('recipes')
 
 const keyword = ref('')
 
@@ -83,14 +92,47 @@ const hasFilter = computed(
 
 const hasAnyRecipe = computed(() => dishStore.dishes.length > 0)
 
-/*
- * 计数全部读 store 的 getter，不在这里重算。
+/**
+ * 概况行里「能转 / 停用」两个数，**必须数在当前筛选结果里**。
  *
- * 这几个数原本在本页是 `dishes.length` / `enabledDishes.length` / 两者相减，
- * 我的页又各写了一遍同样的推导。这类「同一个数算两遍」不会立刻出错，但会漂：
- * 某天有人给收藏加了过滤条件，只改一处，两页显示的数字就不一致了。
+ * 原来这两个数直接读 store 的全库 getter，于是概况行自相矛盾：
+ * 搜「鸡」之后同一行写着「共 177 道 · 能转 887 道 · 停用 1 道」——
+ * 左边数的是筛出来的 177 张卡，右边报的是全库 888 道的启用情况，
+ * 两个数字在同一行里指的不是同一批菜。用户读起来只会觉得这行数字坏了。
+ *
+ * 口径统一到 `filtered` 之后，左边和右边说的就是同一批菜：
+ * 没筛时仍然是 888 / 887 / 1（和改动前一模一样），筛完之后
+ * 「177 道，全部启用」才是真的。
+ *
+ * 注意这里**不是**把 store 的 getter 再算一遍（那才是「同一个数算两遍」）：
+ * store 那几个是全库的、给「我的」页用的，这两个是筛选结果的，
+ * 数据源不同，是两个不同的数。
  */
-const { totalCount, enabledCount, disabledCount, favoriteCount } = storeToRefs(dishStore)
+const filteredEnabled = computed(() => filtered.value.filter((d) => d.isEnabled).length)
+const filteredDisabled = computed(() => filtered.value.length - filteredEnabled.value)
+
+/**
+ * 概况行右半边的那句话。
+ *
+ * 只在筛出**停用菜**时才报两个数：只说「停用 1 道」看不出基数，
+ * 只说「176 道」看不出关掉了几道；一道停用的都没筛出来时就说「全部启用」，
+ * 因为左边已经说了「共 N 道」，同一个数字不必在 39px 里出现两次。
+ */
+const stateText = computed(() =>
+  filteredDisabled.value
+    ? `能转 ${filteredEnabled.value} 道 · 停用 ${filteredDisabled.value} 道`
+    : '全部启用',
+)
+
+/*
+ * 1.15.0 之后本页**不再**从 store 取任何计数。
+ *
+ * 概况行改成数筛选结果了（见 `filteredEnabled`）；「我的」页要的全库计数
+ * 由那边自己读 store，本页一个都不需要。原来这里解构了四个
+ * （totalCount / enabledCount / disabledCount / favoriteCount），
+ * 其中三个在 1.14.3 搬走那两枚开关后就已经没人读了 ——
+ * 留着四个只被解构、不被读的名字，下一个人会以为它们还在起作用。
+ */
 
 /**
  * 卡片上改完启用 / 收藏之后。
@@ -182,16 +224,12 @@ onMounted(() => {
         收藏管理 / 喜好管理两页也要说「这一堆菜现在什么情况」，
         所以这一行的样式不能再只长在这一页里 —— 抽成组件，三页共用一份。
 
-        内容本身没变：全启用时只说「全部启用」（左边已经说了「共 888 道」，
-        同一个数字不必在 39px 里出现两次）；停用时两个数都给，
-        因为只说「停用 2 道」看不出基数、只说「886 道」看不出关掉了几道。
-
-        这里只报数、不再是入口：想看停用那几道去「我的 → 喜好管理」。
+        1.15.0 修的是**数的口径**：右边那两个数原来读全库，
+        于是搜「鸡」之后同一行写着「共 177 道 · 能转 887 道」，
+        左边数的是筛出来的卡、右边报的是全库。现在两边都数 `filtered`，
+        同一行里的数字终于指的是同一批菜（见 `filteredEnabled` 的注释）。
       -->
-      <ResultBar
-        :count="filtered.length"
-        :state="disabledCount ? `能转 ${enabledCount} 道 · 停用 ${disabledCount} 道` : '全部启用'"
-      />
+      <ResultBar :count="filtered.length" :state="stateText" />
     </div>
 
     <EmptyState v-if="!hasAnyRecipe" card>

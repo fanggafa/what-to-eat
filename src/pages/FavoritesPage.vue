@@ -7,6 +7,7 @@ import DishList from '@/components/DishList.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import ResultBar from '@/components/ResultBar.vue'
 import TopBar from '@/components/TopBar.vue'
+import { useScrollMemory } from '@/composables/useScrollMemory'
 
 /**
  * 收藏管理。
@@ -33,6 +34,9 @@ import TopBar from '@/components/TopBar.vue'
  * 要处理老数据的空值 —— 而这几十道菜的顺序问题，用户从没提过。
  */
 const dishStore = useDishStore()
+
+/* 返回本页时把滚动位置放回去（1.15.0），理由见 useScrollMemory。 */
+useScrollMemory('favorites')
 const { favorites, favoriteCount, totalCount } = storeToRefs(dishStore)
 
 /**

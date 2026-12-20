@@ -7,6 +7,7 @@ import { MEAL_LABELS, MEAL_ORDER } from '@/types'
 import { candyClass } from '@/utils/common'
 import { dishIcon } from '@/utils/dish-icon'
 import { PREP_GROUP_LABELS, groupPrep } from '@/utils/shopping'
+import { useMealPlan } from '@/composables/useMealPlan'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import TopBar from '@/components/TopBar.vue'
@@ -86,6 +87,25 @@ const mealLabels = computed(() => {
  * 不用再想一遍「改完状态要不要同步」。
  */
 function onDishChanged(): void {}
+
+/*
+ * ── 记到买菜清单（1.15.0）─────────────────────────────────────────────
+ *
+ * 用户在这一版开场说的是「使用逻辑上有很多问题，帮我优化」。实测抓到的
+ * 最硬一条：**这一页没有任何办法把一道菜变成采购清单**。
+ *
+ * 全仓 `addPlan` 原本只有转盘页一处在调 —— 也就是说用户翻菜谱、
+ * 看到一道想做的菜，唯一的落地方式是退回转盘、让机器重新抽一次，
+ * 抽到了才算数。转盘是「帮我决定」，它不该是唯一的入口。
+ *
+ * 行为和转盘页**共用** `useMealPlan`（餐次推荐、防连点、写库都在那里），
+ * 这里只决定「记完留在原地」：`to: null`。
+ * 从转盘过来是「决定完了顺势去买菜」，从这里过来是「我在翻菜谱，
+ * 先存下来」—— 跳走会打断他继续翻，而且他多半还想再看两眼做法。
+ */
+const { pickedMeal, savedPlanId, pickMeal, saveToList } = useMealPlan(
+  () => recipe.value
+)
 
 /**
  * 删除这道菜。
@@ -179,6 +199,53 @@ onMounted(() => {
           <span v-for="t in recipe.flavorTags" :key="t" class="tag" :class="candyClass(t)">{{ t }}</span>
           <span v-for="m in mealLabels" :key="m" class="tag tag--primary">{{ m }}</span>
         </div>
+      </section>
+
+      <!--
+        「就吃这个」：把这道菜记进买菜清单（1.15.0）。
+
+        放在首卡下面、食材准备上面 —— 这是整页第二显眼的位置，
+        而它的确是这一页除「看做法」之外唯一有后果的动作。
+        再往下塞到「制作步骤」后面的话，用户得先读完做法才看得到它，
+        可「要不要买它」这个决定通常在扫食材时就已经做完了。
+
+        餐次用胶囊而不是下拉：四个选项一眼全在，点一下换一格，
+        和转盘结果卡是**同一套交互**（同一个 `useMealPlan`）。
+        不弹「请选择餐次」对话框：多数时候推荐值就是对的，
+        为它多一次点击不值得。
+      -->
+      <section class="card block plan-cta">
+        <h3 class="block__title">
+          想吃这道？
+          <span class="block__count">记到买菜清单</span>
+        </h3>
+        <div class="plan-cta__meals" role="group" aria-label="记到哪一餐">
+          <button
+            v-for="meal in MEAL_ORDER"
+            :key="meal"
+            type="button"
+            class="plan-cta__meal"
+            :class="{ 'plan-cta__meal--on': meal === pickedMeal }"
+            :aria-pressed="meal === pickedMeal"
+            :aria-label="`记到${MEAL_LABELS[meal]}`"
+            :disabled="!!savedPlanId"
+            @click="pickMeal(meal)"
+          >
+            {{ MEAL_LABELS[meal] }}
+          </button>
+        </div>
+        <button
+          type="button"
+          class="btn btn--primary btn--block plan-cta__save"
+          :class="{ 'plan-cta__save--done': savedPlanId }"
+          :disabled="!!savedPlanId"
+          @click="saveToList({ to: null })"
+        >
+          {{ savedPlanId ? '已记到清单' : '就吃这个，去备菜' }}
+        </button>
+        <p class="plan-cta__note">
+          记下之后到「买菜」页，这一餐要买的食材都在那儿。
+        </p>
       </section>
 
       <section class="card block">
@@ -429,4 +496,67 @@ onMounted(() => {
   margin-top: 18px;
   color: var(--danger);
 }
+
+/*
+ * ── 记到买菜清单（1.15.0）──────────────────────────────────────────────
+ *
+ * 这里的胶囊**故意不复用**转盘结果卡那套 `.result__meal`：
+ * 那套长在 `--ink` 深色底上（半透明白底 + 白字），
+ * 这一块是普通白卡，硬套过来就是白底上的白胶囊。
+ *
+ * 但「长得像」这件事要在**形状**上对齐：两边都是圆角胶囊、都在一行里排四个、
+ * 选中态都用主色填充。差别只在配色，因为底色不同 —— 这是有理由的差别，
+ * 不是两套设计。
+ */
+.plan-cta__meals {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+
+.plan-cta__meal {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.16s, color 0.16s, border-color 0.16s;
+}
+
+.plan-cta__meal:active {
+  transform: scale(0.97);
+}
+
+.plan-cta__meal--on {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+/* 已记下之后整组变灰：状态是「这条已经存进去了」，不是「这里不能点」 */
+.plan-cta__meal:disabled {
+  opacity: 0.55;
+}
+
+.plan-cta__save {
+  width: 100%;
+}
+
+.plan-cta__save--done {
+  background: var(--seg-fill);
+  color: var(--ink-soft);
+}
+
+.plan-cta__note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  text-align: center;
+}
+
 </style>

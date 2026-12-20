@@ -6,6 +6,7 @@ import DishList from '@/components/DishList.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import ResultBar from '@/components/ResultBar.vue'
 import TopBar from '@/components/TopBar.vue'
+import { useScrollMemory } from '@/composables/useScrollMemory'
 
 /**
  * 喜好管理。
@@ -33,6 +34,9 @@ import TopBar from '@/components/TopBar.vue'
  * 全启用时这一页就是一份普通的全菜谱，顺序和菜谱页一致，不会显得乱。
  */
 const dishStore = useDishStore()
+
+/* 返回本页时把滚动位置放回去（1.15.0），理由见 useScrollMemory。 */
+useScrollMemory('taste')
 const { enabledCount, disabledCount } = storeToRefs(dishStore)
 
 /**

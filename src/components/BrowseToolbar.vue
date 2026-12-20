@@ -18,10 +18,19 @@ import type { WheelFilters } from '@/types'
  * 关键词、条件、`hasFilter`、重置口径全在 `useBrowseFilters` 里，
  * 由页面持有。这个组件只把两个控件摆好、把间距定一次。
  *
- * 为什么不在这里算 `hasFilter`：这个值决定两件事 —— 筛选条要不要变主色，
- * 以及页面在结果为空时说「还没有收藏」还是「筛不出来」。它必须和页面
- * 判定用的**是同一个值**，否则「只输入了空格」这种情况会在三页上
- * 走出三种答案。所以页面算一次、传进来。
+ * ## 为什么不在这里算 `hasFilter`（1.16.1 更正）
+ *
+ * 1.15.1 这里声明过一个 `hasFilter` prop，三个页面也都老老实实传了
+ * —— 而组件内部**一次都没用过**。这不是"预留"，是死参数：读代码的人会
+ * 以为筛选条的文案和主色由页面的 `hasFilter` 驱动，实际上决定它们的是
+ * `FilterBar` 自己从条件算出来的那一个。同一件事两个名字，改哪边都像改错。
+ *
+ * 现在删掉。筛选条的主色由它自己算（它得知道自己显示了什么），
+ * 页面的 `hasFilter` 只用来决定空态说哪句话 —— 两件事本来就不同，
+ * 各留一个即可。
+ *
+ * 搜索词通过 `keyword` 显式传给筛选条：它和抽屉里的条件一起决定
+ * 列表剩几道，就得一起被念出来。
  */
 withDefaults(
   defineProps<{
@@ -29,8 +38,6 @@ withDefaults(
     filters: WheelFilters
     /** 筛完之后有多少道 —— 显示在筛选条右侧。 */
     count: number
-    /** 有没有生效的条件（`useBrowseFilters.hasFilter`）。 */
-    hasFilter: boolean
     /** 输入框提示语。 */
     placeholder?: string
     /** 无障碍标签。 */
@@ -56,6 +63,7 @@ const visible = defineModel<boolean>('visible', { required: true })
     <FilterBar
       :filters="filters"
       :count="count"
+      :keyword="keyword"
       :hint="hint"
       @open="visible = true"
     />

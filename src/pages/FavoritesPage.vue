@@ -144,7 +144,6 @@ onMounted(() => {
       v-model:visible="drawerVisible"
       :filters="filters"
       :count="list.length"
-      :has-filter="hasFilter"
       placeholder="搜索收藏的菜"
       label="搜索收藏的菜"
       hint="按时段、口味、分类挑一挑"

@@ -3808,6 +3808,181 @@ await shot('09-recipes-filters')
   check('C3 点 ✕ 后喜好页也回到全量', tasteRestored === tasteAll, `${tasteRestored} / ${tasteAll}`)
 }
 
+/*
+ * ============================================================
+ * 11. D1 —— 筛选条只报了一半的条件（1.16.1）
+ * ============================================================
+ *
+ * ## 原来错在哪
+ *
+ * 搜索框和抽屉是两个控件，但它们**一起**决定列表里剩几道菜。而页面上
+ * 唯一回答「现在筛了什么」的那条筛选条，只报抽屉里那三个维度。
+ *
+ * 于是只打字、不碰抽屉时，屏幕上出现的是这一行：
+ *
+ *     筛选菜品 · 按时段、口味、分类挑一挑        177 道
+ *
+ * 标题说「没筛」，右边数字说 888 → 177。同一个控件里两个说法。
+ * 而抽屉底部那颗「重置」又是**连关键词一起清**的 —— 也就是说它清的
+ * 范围一直是「搜索词 + 三个维度」，只是有一半从没显示过。用户按下去，
+ * 搜索框莫名其妙空了。
+ *
+ * ## 现在的口径
+ *
+ * 筛选条把关键词也念出来（`搜索「鸡」`），排在第一个 —— 屏幕顺序是
+ * 搜索框在上、筛选条在下，念的顺序跟着走。「重置」的行为**一个字没改**，
+ * 但从此它清的每一样都在条上列着：显示什么，重置就清什么。
+ *
+ * 这一块不许假设「一开始没有条件」：前面的小节在这一页打过字、
+ * 勾过抽屉。一律先读现状再动手。
+ */
+{
+  await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+  await page.waitForSelector('.recipe', { timeout: 20000 })
+  await page.waitForTimeout(1700)
+
+  const barNow = () =>
+    page.evaluate(() => {
+      const b = document.querySelector('.filter-bar')
+      return {
+        title: b?.querySelector('.filter-bar__title')?.textContent?.trim() ?? '',
+        label: b?.querySelector('.filter-bar__label')?.textContent?.trim() ?? '',
+        count: b?.querySelector('.filter-bar__count')?.textContent?.trim() ?? '',
+        on: (b?.className ?? '').includes('filter-bar--on'),
+        cards: document.querySelectorAll('.recipe').length,
+        h: b ? Math.round(b.getBoundingClientRect().height) : 0,
+        kw: document.querySelector('.search__input')?.value ?? '',
+      }
+    })
+
+  /*
+   * 从干净状态开始：先按「重置」清场。
+   *
+   * 不清的话，上一节（C3）可能在搜索框里留了字 —— 那样下面
+   * 「只打字时条上写了什么」就测的是「打字 + 之前残留的条件」。
+   */
+  await page.locator('.filter-bar').click()
+  await page.waitForTimeout(600)
+  await page.locator('.drawer__foot .btn--ghost').click()
+  await page.waitForTimeout(1100)
+
+  const clean = await barNow()
+  const allCards = clean.cards
+
+  // —— 1. 只在搜索框打字，条上必须点名这个搜索词 ——
+  await page.locator('.search__input').fill('鸡')
+  await page.waitForTimeout(1000)
+  const kwOnly = await barNow()
+
+  check(
+    'D1 只打字时筛选条承认自己在筛',
+    kwOnly.on && kwOnly.title === '已筛选',
+    `title=「${kwOnly.title}」 on=${kwOnly.on}`,
+  )
+  check(
+    'D1 只打字时条上点名搜的是哪个词',
+    kwOnly.label.includes('鸡') && kwOnly.label.includes('搜索'),
+    `读到「${kwOnly.label}」`,
+  )
+  /*
+   * 这一条是整件事的核心：条上的数字和它自己那句「已筛选」必须指向同一批菜。
+   * 断言「条上数字 === 卡片数」而不是「=== 177」—— 177 是当前数据集的巧合，
+   * 800 多道的库调整一道就会变，而「条说得和列表一样」才是要守的性质。
+   */
+  const kwCount = Number((kwOnly.count.match(/\d+/) ?? [-1])[0])
+  check(
+    'D1 只打字时条上数字、卡片数、标题三者说的是同一件事',
+    kwCount === kwOnly.cards && kwOnly.cards > 0 && kwOnly.cards < allCards,
+    `条上 ${kwOnly.count} / 实际 ${kwOnly.cards} 张卡（全量 ${allCards}）`,
+  )
+
+  // —— 2. 再叠一个抽屉条件，两个都得在条上 ——
+  await page.locator('.filter-bar').click()
+  await page.waitForTimeout(650)
+  await page.locator('.drawer .chip', { hasText: '午餐' }).first().click()
+  await page.waitForTimeout(250)
+  await page.locator('.drawer .btn--primary').first().click()
+  await page.waitForTimeout(1100)
+  const both = await barNow()
+
+  check(
+    'D1 搜索词和抽屉条件一起列出来',
+    both.label.includes('鸡') && both.label.includes('午餐'),
+    `读到「${both.label}」`,
+  )
+  /*
+   * 顺序是有意的：搜索框在屏幕最上面，所以它的条件排在最前。
+   * 不锁顺序的话，以后有人把关键词拼到末尾，条上会变成
+   * 「午餐 · 搜索「鸡」」—— 和用户刚才从上往下的操作顺序反着。
+   */
+  check(
+    'D1 搜索词排在抽屉条件前面（跟着屏幕顺序）',
+    both.label.indexOf('鸡') < both.label.indexOf('午餐'),
+    `读到「${both.label}」`,
+  )
+
+  // —— 3. 条没被撑高：多一个条件不该让这块长个儿 ——
+  check(
+    'D1 多列一个关键词没有把筛选条撑高（没折行）',
+    both.h <= 70,
+    `实测 ${both.h}px（只有抽屉条件时 ${clean.h}px）`,
+  )
+
+  // —— 4. 「重置」清的范围，正好就是条上列的那些 ——
+  await page.locator('.filter-bar').click()
+  await page.waitForTimeout(650)
+  await page.locator('.drawer__foot .btn--ghost').click()
+  await page.waitForTimeout(1200)
+  const afterReset = await barNow()
+
+  check(
+    'D1 点「重置」后条上的条件全清了（列了什么就清什么）',
+    afterReset.title === '筛选菜品' && !afterReset.on,
+    `title=「${afterReset.title}」 on=${afterReset.on}`,
+  )
+  check(
+    'D1 点「重置」后搜索框也空了（和条上列的范围一致）',
+    afterReset.kw === '',
+    `搜索框还剩「${afterReset.kw}」`,
+  )
+  check(
+    'D1 点「重置」后列表回到全量',
+    afterReset.cards === allCards,
+    `${afterReset.cards} / 全量 ${allCards}`,
+  )
+
+  /*
+   * —— 5. 只打空格不算条件 ——
+   *
+   * 判据必须和 `useBrowseFilters.hasFilter` 是同一条（那边也是 `keyword.trim()`）。
+   * 不一致的话会出现「条上说在筛、页面认为没筛」或者反过来 ——
+   * 正是这一版在消灭的那类矛盾。空格是最容易漏的一档：`'   '` 是真值，
+   * 只用 `if (keyword)` 判就会亮起来。
+   */
+  await page.locator('.search__input').fill('   ')
+  await page.waitForTimeout(900)
+  const spaces = await barNow()
+  check(
+    'D1 全是空格不算筛选条件',
+    !spaces.on && spaces.title === '筛选菜品' && spaces.cards === allCards,
+    `on=${spaces.on} title=「${spaces.title}」 ${spaces.cards} 张`,
+  )
+
+  // —— 6. 喜好管理页是同一套（不是各写一遍）——
+  await page.goto(BASE + '/#/taste', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1500)
+  await page.locator('.search__input').fill('鸡')
+  await page.waitForTimeout(1000)
+  const tasteBar2 = await barNow()
+  check(
+    'D1 喜好管理页的筛选条也是同一套（共用组件，不是抄的）',
+    tasteBar2.on && tasteBar2.label.includes('鸡'),
+    `on=${tasteBar2.on} label=「${tasteBar2.label}」`,
+  )
+  await page.locator('.search__input').fill('')
+  await page.waitForTimeout(700)
+}
+
 // ——— C4：停用的菜和正常菜长得一模一样 ———
 //
 // 原来：把一道菜关掉，菜谱页那张卡**没有任何变化** —— 透明度、字色、描边

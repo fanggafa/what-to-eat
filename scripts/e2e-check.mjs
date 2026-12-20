@@ -1300,7 +1300,27 @@ if (chipCount > 0) {
     await page.waitForTimeout(600)
     const before = await page.evaluate(() => window.scrollY)
 
-    await page.locator('.recipe .dishcard__main').nth(20).click()
+    /*
+     * 只能点**当前视口里**的那张卡，不能写死第 21 张。
+     *
+     * 这一条踩过，而且本地通过、线上才暴露：写死序号时选中的那张卡在
+     * 4000px 处是视口**上方**的卡，Playwright 在点击前会先把它滚进视口
+     * （实测滚到 2761），于是「点击发生时的位置」根本不是 4000。代码
+     * 老老实实记住了 2761 并如实恢复，却被断言判成「没回到 4000」。
+     *
+     * 这不是代码的问题，是**测试替用户做了一个他不会做的动作**：
+     * 真实用户只会点屏幕上看到的那张卡。所以这里按「可见」挑，
+     * 让测试做和用户一样的事。
+     */
+    await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.recipe .dishcard__main')]
+      const visible = cards.find((c) => {
+        const r = c.getBoundingClientRect()
+        return r.top >= 0 && r.bottom <= window.innerHeight
+      })
+      if (!visible) throw new Error('视口里没有完整的卡片')
+      visible.click()
+    })
     await page.waitForTimeout(1000)
     await page.locator('.topbar__back').click()
     await page.waitForTimeout(1600)

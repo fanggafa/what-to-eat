@@ -95,12 +95,12 @@ async function onFavorite(): Promise<void> {
       @click="onFavorite"
     />
     <!--
-      两个按钮现在同尺寸（34×34 的圆，见 EnabledSwitch 的注释），
-      所以这里不需要 align-items 之类的补偿 —— 一列两个等大的圆。
+      两颗 34×34 的圆（见 EnabledSwitch 的注释）—— 星在上、心在下，
+      所以这里不需要 align-items 之类的补偿：一列两个等大的圆。
     -->
     <EnabledSwitch
       :on="dish.isEnabled"
-      :label="`${dish.name} 启用状态`"
+      :label="`${dish.name} 喜欢吃`"
       :flat="flat"
       @toggle="onToggle"
     />

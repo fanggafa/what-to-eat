@@ -43,6 +43,30 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/pages/MyPage.vue'),
     meta: { nav: true, title: '我的' },
   },
+  /*
+   * 收藏管理 / 喜好管理（1.14.3）。
+   *
+   * 这两个是从菜谱页搬出来的两个独立功能页，用户的原话是
+   * 「菜谱的只看收藏和启停改到我的页面，单做一个功能页面，
+   * 文案分别是收藏管理和喜好管理」。
+   *
+   * `nav: false` —— 它们不在底部 tab 里，靠 TopBar 返回；
+   * `fallback: '/my'` —— 用户是从「我的」点进来的，刷新或直接进
+   * （history 里没有上一页）时该回「我的」，而不是被弹回首页。
+   * 这和 `/settings` 的 meta 完全一致，也是子页面的既定写法。
+   */
+  {
+    path: '/favorites',
+    name: 'favorites',
+    component: () => import('@/pages/FavoritesPage.vue'),
+    meta: { nav: false, title: '收藏管理', fallback: '/my' },
+  },
+  {
+    path: '/taste',
+    name: 'taste',
+    component: () => import('@/pages/TastePage.vue'),
+    meta: { nav: false, title: '喜好管理', fallback: '/my' },
+  },
   {
     path: '/settings',
     name: 'settings',

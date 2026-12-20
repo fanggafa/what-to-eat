@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useListStore } from '@/stores/list'
 import { useDishStore, useUiStore } from '@/stores'
 import { MEAL_LABELS, MEAL_ORDER, type MealTime } from '@/types'
@@ -30,6 +31,8 @@ import GoLink from '@/components/GoLink.vue'
 const listStore = useListStore()
 const dishStore = useDishStore()
 const ui = useUiStore()
+const route = useRoute()
+const router = useRouter()
 
 const loadFailed = ref(false)
 
@@ -56,6 +59,84 @@ function toggleOpen(planId: string): void {
   else next.add(planId)
   openIds.value = next
 }
+
+/**
+ * 从转盘带过来的「要展开哪一条」：`/list?open=<planId>`。
+ *
+ * 用户原话：「去买菜改成就吃这个!去买菜,点击后跳转到买菜页，
+ * 并展开对应的菜品清单」。转盘那边点完「就吃这个！去买菜」就记一条，
+ * 然后带着这条记录的 id 跳到这页 —— 这里负责把它展开并滚到眼前。
+ *
+ * ## 为什么用 query 而不是 pinia / sessionStorage
+ *
+ * 三个都是现成手段，但只有 query 能扛住这几种真实情况：
+ *   - **刷新**：站是 PWA，用户在超市里锁屏再点亮，页面会重新加载一次。
+ *     query 还在，内存里的临时状态已经没了；
+ *   - **返回 / 前进**：浏览器后退到转盘再前进回来，query 跟着历史条目走；
+ *   - **分享 / 加书签**：#/list?open=pXXX 发出去，对方打开就看到那条展开。
+ * 代价是地址栏里多一截，但这页本来就是个工具页，不涉及「干净链接」。
+ *
+ * ## 展开之后把 query 擦掉
+ *
+ * `router.replace` 换成不带 query 的 `/list`。不擦的话，用户手动收起这条、
+ * 或者删掉它，地址栏里还挂着 `?open=pXXX`，只要一刷新又蹦出来 ——
+ * 「我明明关了，怎么又开了」。擦掉之后它只生效一次，语义正好是
+ * 「这次带我看这条」。
+ */
+const focusPlanId = computed(() => {
+  const raw = route.query.open
+  const value = Array.isArray(raw) ? raw[0] : raw
+  return typeof value === 'string' ? value : ''
+})
+
+/**
+ * 展开并滚动到目标记录。
+ *
+ * 等 `nextTick` 让展开后的 `v-if` 内容先渲染出来，`scrollIntoView` 才量得到
+ * 真实高度；不然滚到的是「收起态那一行」，展开后清单会把它顶下去半屏。
+ *
+ * `block: 'center'` 而不是 `'start'`：这一行展开后可能比视口还高，
+ * 贴顶的话上面的菜名会被页头压住，居中能保证「展开的可点是中间那段」。
+ */
+async function focusPlan(planId: string): Promise<void> {
+  if (!planId) return
+  const exists = listStore.plans.some((p) => p.id === planId)
+  if (exists) {
+    const next = new Set(openIds.value)
+    next.add(planId)
+    openIds.value = next
+    await nextTick()
+    document
+      .querySelector(`[data-plan-id="${CSS.escape(planId)}"]`)
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
+  /*
+   * 不管这条记录还在不在，都把 query 擦掉。
+   *
+   * 「不在」是真会发生的：用户记完直接刷了页面、或者这条被别处删了，
+   * id 就成了死的。留着它会让每次刷新都白跑一遍展开逻辑。
+   */
+  await router.replace({ path: '/list' })
+}
+
+/*
+ * 数据加载完再展开。
+ *
+ * 不能只写在 `onMounted` 里：`load()` 是异步的，`onMounted` 返回时
+ * `plans` 还是空的，`exists` 会判成 false —— 于是 query 被擦掉、清单没展开，
+ * 也就是「点了就吃这个，跳过去什么也没展开」。
+ *
+ * 所以盯着两个信号：数据到位（`loaded`）和 query 到位（`focusPlanId`）。
+ * `immediate` 让首次进入也能触发；两个都为真才动手，且 `focusPlan`
+ * 自己会把 query 擦掉，`watch` 随之回到假，不会重复执行。
+ */
+watch(
+  [() => listStore.loaded, focusPlanId],
+  ([loaded, planId]) => {
+    if (loaded && planId) void focusPlan(planId)
+  },
+  { immediate: true },
+)
 
 /**
  * 「空白处收起」。
@@ -185,7 +266,7 @@ function planHasDish(plan: { dishId: string }): boolean {
 
       <EmptyState v-if="!hasPlans" card>
         还没有记下要做的菜。去<a class="empty__link" href="#/">转盘</a>转一道，
-        点结果卡上的「记下来」，或者去<a class="empty__link" href="#/recipes">菜谱</a>里挑。
+        点结果卡上的「就吃这个！去买菜」，或者去<a class="empty__link" href="#/recipes">菜谱</a>里挑。
       </EmptyState>
 
       <!--
@@ -204,6 +285,7 @@ function planHasDish(plan: { dishId: string }): boolean {
               :key="row.plan.id"
               class="plan card"
               :class="{ 'plan--open': openIds.has(row.plan.id) }"
+              :data-plan-id="row.plan.id"
             >
               <div class="plan__head">
                 <button

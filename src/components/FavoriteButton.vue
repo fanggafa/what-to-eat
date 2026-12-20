@@ -55,16 +55,28 @@ defineEmits<{ click: [] }>()
 </template>
 
 <style scoped>
-/* 深色卡上的收藏星：半透明白底 + 浅边。深底不能用 --muted（在 #3a2f33 上只有 2.6:1）。 */
+/*
+ * 深色卡上的收藏星：半透明白底 + 浅边。深底不能用 --muted（在 #3a2f33 上只有 2.6:1）。
+ *
+ * 未收藏时星是白色实心（`--card`），配 --candy-peach 描边才在深底上有轮廓；
+ * 若沿用 --primary 那圈莓红描边，压在 #3a2f33 上只有 1.5:1，等于没有边。
+ */
 .fav--flat {
   border-color: rgba(255, 255, 255, 0.24);
   background: rgba(255, 255, 255, 0.14);
   color: var(--candy-peach);
 }
 
+/*
+ * 深色卡上的「已收藏」还是同一块金色圆底 + 深金星。
+ *
+ * 这里没有换成浅色版本：--gold #f7c948 压在 #4a3a3f 上有 6.81:1，
+ * 本来就很跳，换成浅金反而和旁边的 --candy-peach 撞色。
+ * 深金星压金底 4.99:1，和浅色卡上的数字完全一致 —— 一处配好，两处通用。
+ */
 .fav--flat.favbtn--on {
   border-color: transparent;
-  background: var(--accent-fill);
-  color: var(--accent-ink);
+  background: var(--gold);
+  color: var(--gold-ink);
 }
 </style>

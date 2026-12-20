@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import WheelCanvas from '@/components/WheelCanvas.vue'
+import FilterBar from '@/components/FilterBar.vue'
 import FilterDrawer from '@/components/FilterDrawer.vue'
 import DishActions from '@/components/DishActions.vue'
 import DishCard from '@/components/DishCard.vue'
@@ -75,15 +76,12 @@ const poolDishes = computed(() =>
 /* 收藏数读 store 的 getter（菜谱页、我的页读的是同一个），不在本页重算。 */
 const { favoriteCount } = storeToRefs(dishStore)
 
-const filterChips = computed(() => {
-  const chips: string[] = []
-  if (onlyFavorite.value) chips.push('收藏')
-  if (filters.value.mealTime) chips.push(MEAL_LABELS[filters.value.mealTime as MealTime])
-  chips.push(...filters.value.flavors, ...filters.value.categories)
-  return chips
-})
-
-const hasFilter = computed(() => filterChips.value.length > 0)
+/*
+ * 原先这里有一段 `filterChips` / `hasFilter`，把筛选条件拼成一行字给
+ * 旧的手写筛选条用。筛选条抽成 `FilterBar.vue` 之后，那行字的拼法跟着
+ * 组件走了（它才是渲染这一段的地方），这里就不用再算一遍 ——
+ * 同一段拼装逻辑留两份，就是下一个「改一处另一处歪」。
+ */
 
 /**
  * 转盘底下那行池子说明。
@@ -298,6 +296,20 @@ function viewRecipe(): void {
   router.push(`/recipes/${dish.id}`)
 }
 
+/**
+ * 点结果卡空白处 → 进详情。
+ *
+ * 「看做法」按钮删掉之后，这是通往详情的唯一入口（见模板里的注释）。
+ * 卡里所有可交互的东西都是 `button` / `a`（收藏星、启停心、餐次胶囊、
+ * 「就吃这个」、关闭叉），一次 `closest` 全挡掉 —— 逐个撒 `@click.stop`
+ * 会漏，而漏掉的后果是「点收藏顺手跳走」，很难在测试里发现。
+ */
+function onResultCardClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a')) return
+  viewRecipe()
+}
+
 /* 结果弹窗的 Esc 关闭：桌面端有键盘时不用非得点空白处。 */
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && resultDish.value) closeResult()
@@ -319,23 +331,55 @@ function mealByClock(): MealTime {
 }
 
 /**
- * 「记下来」：把这道菜记进清单。
+ * 「就吃这个！去买菜」：把这道菜记进清单，然后**真的送到买菜页**。
  *
- * 餐次按当前时间猜一个初值，用户点一下就能改 —— 弹一个「请选择餐次」
+ * 餐次按这道菜的推荐值给初值，用户点一下就能改 —— 弹一个「请选择餐次」
  * 的对话框太重了，多数时候猜得对。猜错也只是便签分组位置不对，
  * 食材一模一样，不值得为它多一次点击。
  *
- * 记完**关掉结果卡**。
+ * ## 1.14.3 起：记完直接跳过去
  *
- * 早先的做法是「不关卡 + 按钮变已记下 + 一句 toast」，注释里的理由是
- * 「用户可能还想看做法或接着转」。但实拍下来这是错的：按钮变成灰的
- * 「已记下」、卡片一动不动，看起来像**点不动/没记上**，用户原话
- * 「点击了已记下，但卡片没关闭，修一下」。
+ * 用户原话：「去买菜改成就吃这个!去买菜,点击后跳转到买菜页，
+ * 并展开对应的菜品清单」。
  *
- * 现在按用户的预期走：点了就是这件事做完了，卡片收起来、露出转盘，
- * 由 toast 交代结果和下一步（去「买菜」）。「已记下」那个灰态留着兜底 ——
- * 关闭是异步动画，按钮在那一瞬间不能再被点第二次。
+ * 原先点完只是往库里记一条、弹个 toast、把卡收起来 ——
+ * 用户还站在转盘页上，得自己再点底部导航去「买菜」，再自己找到那道菜、
+ * 再点开它。转盘替人做了决定，却在最后一步把活又交回给他。
+ *
+ * 现在一气做完：记下 → 跳到 `/list` → 那边按 `?open=<planId>` 自动展开
+ * 这道菜的清单并滚到它。整条路径从「今天吃什么」直达「要买哪几样」，
+ * 中间不用再点一下。
+ *
+ * 顺序仍然重要：先置 `savedPlanId`（按钮立刻变成不可点的「已记下」，
+ * 挡住跳转前那几帧里的第二下），再关卡片，最后跳页。反过来的话，
+ * 按钮还是「就吃这个！去买菜」的实心态，连点两下会记进两条 ——
+ * `addPlan` 是刻意不去重的（中午晚上都想吃），挡不住重复。
  */
+async function saveToList(): Promise<void> {
+  const dish = resultDish.value
+  if (!dish || savedPlanId.value) return
+  let planId = ''
+  try {
+    const plan = await listStore.addPlan(
+      { id: dish.id, name: dish.name, prep: dish.prep, ingredientTags: dish.ingredientTags },
+      pickedMeal.value,
+    )
+    planId = plan.id
+    savedPlanId.value = plan.id
+  } catch {
+    ui.showToast('记录失败，请重试')
+    return
+  }
+  closeResult()
+  /*
+   * 用 `router.push` 而不是 `replace`：买菜页是底部导航上的正式一页，
+   * 从它返回应该回到转盘（用户刚在转盘做的决定），而不是跳过转盘。
+   *
+   * `?open=` 只带一个 plan id，买菜页解析完就把它当作「要展开的那条」；
+   * 具体怎么用见 `ShoppingPage` 的 `focusPlanId`。
+   */
+  await router.push({ path: '/list', query: { open: planId } })
+}
 /**
  * 「记到哪一餐」的默认值：**先看这道菜适合哪一餐，再看现在几点**。
  *
@@ -398,30 +442,6 @@ function pickSaveMeal(meal: MealTime): void {
   pickedMeal.value = meal
 }
 
-async function saveToList(): Promise<void> {
-  const dish = resultDish.value
-  if (!dish || savedPlanId.value) return
-  try {
-    const plan = await listStore.addPlan(
-      { id: dish.id, name: dish.name, prep: dish.prep, ingredientTags: dish.ingredientTags },
-      pickedMeal.value,
-    )
-    savedPlanId.value = plan.id
-    ui.showToast(`已记下「${dish.name}」，去「买菜」看要买什么`)
-    /*
-     * 记完就把卡片收掉。
-     *
-     * 顺序很重要：先置 `savedPlanId`（按钮立刻变成不可点的「已记下」，
-     * 挡住关闭动画期间的第二下），再关卡片。反过来的话那 200ms 里
-     * 按钮还是「记下来，去买菜」的实心态，连点两下会记进两条 ——
-     * `addPlan` 是刻意不去重的（中午晚上都想吃），挡不住重复。
-     */
-    closeResult()
-  } catch {
-    ui.showToast('记录失败，请重试')
-  }
-}
-
 /**
  * 转出新的结果时清掉上一条的「已记下」状态，否则按钮会一直是灰的。
  *
@@ -471,43 +491,21 @@ onBeforeUnmount(() => {
     </PageHead>
 
     <!--
-      转动期间禁掉筛选入口。
-      转盘已经按旧候选抽签并开始动画，此时改筛选会让「结果卡里的菜」和
-      「盘面下的候选」不是同一批 —— 实测能抽出一道不在当前筛选里的菜
-      （筛「香」却抽到「酸甜」的蔓越莓燕麦球）。这一转就让它转完，
-      `spinning` 一落回 false 立刻恢复可点。
+      筛选入口条（1.14.3 起抽成 `FilterBar.vue`，和菜谱页共用同一套）。
+
+      转动期间禁掉它：转盘已经按旧候选抽签并开始动画，此时改筛选会让
+      「结果卡里的菜」和「盘面下的候选」不是同一批 —— 实测能抽出一道不在
+      当前筛选里的菜（筛「香」却抽到「酸甜」的蔓越莓燕麦球）。
+      这一转就让它转完，`spinning` 一落回 false 立刻恢复可点。
     -->
-    <button
-      type="button"
-      class="filter-bar"
-      :class="{ 'filter-bar--on': hasFilter, 'filter-bar--busy': spinning }"
+    <FilterBar
+      :filters="filters"
+      :count="poolDishes.length"
+      :extra-chips="onlyFavorite ? ['收藏'] : []"
       :disabled="spinning"
-      :aria-disabled="spinning"
-      @click="drawerVisible = true"
-    >
-      <span class="filter-bar__icon" aria-hidden="true">
-        <svg viewBox="0 0 16 16" width="14" height="14">
-          <path
-            d="M2 4h12M4.5 8h7M6.5 12h3"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-          />
-        </svg>
-      </span>
-      <span class="filter-bar__body">
-        <span class="filter-bar__title">{{ hasFilter ? '已筛选' : '筛选菜品' }}</span>
-        <span v-if="hasFilter" class="filter-bar__label">{{ filterChips.join(' · ') }}</span>
-        <span v-else class="filter-bar__label">按口味、分类、食材挑一挑</span>
-      </span>
-      <span class="filter-bar__count">{{ poolDishes.length }} 道</span>
-      <!--
-        箭头朝下而不是朝右：朝右是「跳到另一个页面」，而这里是就地展开抽屉，
-        朝下才对得上「从这里拉出来一层」。
-      -->
-      <ChevronIcon class="filter-bar__arrow" :weight="1.7" />
-    </button>
+      hint="按口味、分类、时段挑一挑"
+      @open="drawerVisible = true"
+    />
 
     <!--
       「只看收藏」快捷开关，放在筛选条正下方、右对齐。
@@ -616,6 +614,21 @@ onBeforeUnmount(() => {
               它是浮在转盘之上的「揭晓」，需要比底下的转盘重一档。
 
               标签顺序跟着统一成 分类 → 口味，和菜谱卡、推荐卡一致。
+
+              ## 点卡片空白处进详情（1.14.3）
+
+              用户原话：「结果卡片看做法都按钮不要了」——「看做法」那个
+              占满一行的主按钮删掉了。但入口不能跟着消失：卡片列了菜名、
+              标签、食材，想看完整步骤总得有路走。
+
+              所以改成**点卡片任意空白处**进详情 —— 和菜谱页的卡片是同一个
+              交互（`RecipesPage` 的 `.recipe` 也是整块可点）。少一个按钮，
+              多一块可点区域，动作反而更顺手。
+
+              真正需要拦住的是卡里那几个控件：收藏星、启停心、餐次胶囊、
+              「就吃这个」、关闭叉。它们都是 `button` / `a`，
+              所以在 `onResultCardClick` 里用 `closest('button, a')` 一次挡掉，
+              不必在每个子控件上撒 `@click.stop`（漏一个就会点收藏顺带跳页）。
             -->
             <DishCard
               class="result__card"
@@ -625,6 +638,7 @@ onBeforeUnmount(() => {
               :icon="dishIcon(resultDish.name, resultDish.ingredientTags)"
               :category-tags="resultDish.categoryTags"
               :flavor-tags="resultDish.flavorTags"
+              @click="onResultCardClick"
             >
               <!--
                 收藏星 + 启用开关放进卡片右上角的 `#action` 插槽 —— 和菜谱页、
@@ -648,19 +662,9 @@ onBeforeUnmount(() => {
                 没有记录页可看，记下来的东西无处可去。留着按钮只会让人点一次、
                 弹一句「已记录」，然后发现根本找不到记录在哪。
 
-                现在结果卡只回答「今天吃哪道」：想吃就看做法，不想再抽到就停用，
-                觉得好就收藏。三个动作都在这一页里闭环，不需要跳去处。
+                现在结果卡只回答「今天吃哪道」：想看细节就点卡片空白处，
+                不想再抽到就点心，觉得好就收藏。三个动作都在这一页里闭环。
               -->
-              <!--
-                主按钮现在独占一行 —— 动作区搬去右上角之后，这一行只剩它一个，
-                `flex: 1` 也就不需要了。
-              -->
-              <div class="result__actions">
-                <button type="button" class="btn btn--primary result__go" @click="viewRecipe">
-                  看做法
-                </button>
-              </div>
-
               <!--
                 「记下来」+ 餐次选择。
 
@@ -673,6 +677,16 @@ onBeforeUnmount(() => {
 
                 默认高亮哪一格见 `recommendMeal` —— 看这道菜标了哪些餐次，
                 再看现在几点，不是纯粹按时钟猜。
+
+                ## 「就吃这个！去买菜」（1.14.3）
+
+                用户原话：「去买菜改成就吃这个!去买菜,点击后跳转到买菜页，
+                并展开对应的菜品清单」。
+
+                改的是**这条路的尽头**：原先点完只是往库里记一条、弹个 toast、
+                把卡片关掉，用户还停在转盘页，得自己再点底部导航去「买菜」。
+                现在按一下就真的把人送到买菜页，并且直接展开这道菜的清单 ——
+                站在超市里，最想看的就是「这道菜要买哪几样」。
               -->
               <div class="result__save">
                 <div class="result__meals" role="group" aria-label="记到哪一餐">
@@ -696,7 +710,7 @@ onBeforeUnmount(() => {
                   :disabled="!!savedPlanId"
                   @click="saveToList"
                 >
-                  {{ savedPlanId ? '已记下' : '记下来，去买菜' }}
+                  {{ savedPlanId ? '已记下' : '就吃这个！去买菜' }}
                 </button>
               </div>
 
@@ -745,110 +759,13 @@ onBeforeUnmount(() => {
 }
 
 /*
- * 筛选条。
+ * 筛选条的样式已搬到 `components/FilterBar.vue`（1.14.3）。
  *
- * 早先它就是一行字 + 一个数字 + 一个 `▾`：看不出这是个能点的入口，
- * 也没说清点进去能干什么（「筛选菜品」四个字太笼统）。
- * 现在给它一个漏斗图标 + 两行文字（标题 + 副标题），
- * 读起来像一张「当前筛选状态」的卡片，而不是一条纯文本。
- *
- * 有了筛选条件时整条变成主色系：标题写「已筛选」，
- * 第二行摊开具体的条件 —— 用户转了半天忘了自己筛过什么，
- * 一眼就能看见，不用点开抽屉去核对。
+ * 它原本整块长在这一页里，是「转盘独有的一条」；现在菜谱页也要用同一条，
+ * 于是按用户的「功能或者 ui 是一样的，尽量使用一套逻辑代码完成」收进组件。
+ * 页面这一侧不再残留任何 `.filter-bar*` 规则 —— 留着一段没人命中的
+ * scoped CSS 是最容易误导下一个人的东西：看着像有用，改了却毫无变化。
  */
-.filter-bar {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: var(--card);
-  border: 1px solid rgba(249, 185, 200, 0.45);
-  border-radius: 16px;
-  padding: 10px 12px;
-  box-shadow: var(--shadow);
-  text-align: left;
-  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
-}
-
-.filter-bar:active {
-  transform: scale(0.99);
-}
-
-/*
- * 转动期间：整条变灰、去掉按压反馈、光标改成禁用。
- * 不只是 disabled 掉点击 —— 得让用户看得出「现在不能改」，
- * 否则点了没反应会以为是卡住了。
- */
-.filter-bar--busy,
-.filter-bar--busy:active {
-  transform: none;
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.filter-bar--on {
-  border-color: rgba(201, 62, 96, 0.3);
-  background: linear-gradient(135deg, #fff 0%, #fff5f8 100%);
-}
-
-/* 漏斗：方底圆角的小方块，比裸图标更像「按钮的一部分」，也和右侧箭头呼应 */
-.filter-bar__icon {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--primary-soft);
-  color: var(--primary-dark);
-}
-
-.filter-bar__body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.filter-bar__title {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text);
-}
-
-.filter-bar--on .filter-bar__title {
-  color: var(--primary-dark);
-}
-
-.filter-bar__label {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.filter-bar--on .filter-bar__label {
-  color: var(--ink-soft);
-}
-
-.filter-bar__count {
-  flex-shrink: 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--primary-dark);
-  background: var(--primary-soft);
-  border-radius: 999px;
-  padding: 3px 9px;
-}
-
-.filter-bar__arrow {
-  flex-shrink: 0;
-  display: block;
-  color: var(--muted);
-}
-
 /*
  * 「只看收藏」快捷开关的**位置**。
  *

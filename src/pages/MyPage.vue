@@ -254,6 +254,32 @@ function onSuggestedChanged(fresh: Dish): void {
     </section>
 
     <section class="menu card">
+      <!--
+        收藏管理 / 喜好管理（1.14.3）。
+
+        用户原话：「菜谱的只看收藏和启停改到我的页面，单做一个功能页面，
+        文案分别是收藏管理和喜好管理」。
+
+        放在最上面，是因为它们才是这一页真正的「我的」内容 ——
+        收藏了什么、不爱吃什么，都是用户自己攒出来的东西；
+        设置和 GitHub 属于「关于这个 App」，排在它们后面才合逻辑。
+
+        hint 写的是**当前状态**（几道、几道），不是功能说明：
+        「管理你收藏的菜谱」这类话不提供任何信息，而「12 道」能让用户
+        在点进去之前就知道里面有没有东西。
+      -->
+      <ListRow
+        to="/favorites"
+        icon="★"
+        label="收藏管理"
+        :hint="`${favoriteCount} 道`"
+      />
+      <ListRow
+        to="/taste"
+        icon="💗"
+        label="喜好管理"
+        :hint="disabledCount ? `不爱吃 ${disabledCount} 道` : '全部爱吃'"
+      />
       <ListRow to="/settings" icon="⚙️" label="设置" hint="安装 · 数据 · 关于" />
       <!--
         GitHub 那一行放在设置下面，因为它本质上是另一条「关于这个 App」的出口。

@@ -55,11 +55,17 @@ export function useDishActions() {
     }
     // store 里已经是新对象了，取回来给调用方
     const fresh = dishStore.byId(dish.id) ?? dish
-    // 文案要说后果，不能只说「已停用」—— 用户会问「停了会怎样」
+    /*
+     * 文案要说后果，不能只说「已停用」—— 用户会问「停了会怎样」。
+     *
+     * 1.14.3 起按钮是心形（红心 = 爱吃 / 灰心 = 不爱吃），所以这里也换成
+     * 同一套说法。但「不会出现在转盘里」这半句一个字都不能少：
+     * 那才是这个操作的真实后果，e2e 也盯着它。
+     */
     ui.showToast(
       fresh.isEnabled
-        ? `已启用「${fresh.name}」`
-        : `已停用「${fresh.name}」，不会出现在转盘里`,
+        ? `爱吃「${fresh.name}」，转盘又转得到它了`
+        : `不爱吃「${fresh.name}」，不会出现在转盘里`,
     )
     return fresh
   }
@@ -85,21 +91,49 @@ export function useDishActions() {
    * 仍然不加 `removable` 的只剩转盘结果卡：那道菜是转盘刚抽出来的，
    * 用户此刻的意图通常是「吃掉它」或「别再抽到它」，取消收藏是第三种意图，
    * 混在一个 34px 的圆里不合适。
+   *
+   * ## 收藏会顺手点亮红心（1.14.3）
+   *
+   * 用户原话：「是收藏变金星，收藏不就代表喜欢，所以红心也跟着啊」。
+   *
+   * 星和心本来是两根轴（收藏 / 爱吃），但在用户脑子里它们是**一件事**：
+   * 点了收藏就是「我喜欢这道」，旁边那颗心还灰着就自相矛盾 ——
+   * 同一张卡上金星配灰心，读起来像「收藏了但不喜欢」。
+   *
+   * 所以收藏成功、且当前是灰心时，顺手标成爱吃。三条边界：
+   *   - **只单向**：取消收藏**不**把红心改回去 —— 「不想收藏了」和「不爱吃了」
+   *     是两件事，而且取消收藏往往是清理列表，不该顺手改掉口味偏好；
+   *   - 只在新收藏时触发（原本已收藏的走上面的早退分支）；
+   *   - 写库失败时整个操作回落到「收藏失败」，不留半截状态。
    */
   async function toggleFavorite(dish: Dish, opts: { removable?: boolean } = {}): Promise<Dish> {
     if (dish.isFavorite && !opts.removable) {
       ui.showToast('已经收藏过了，去菜谱页可以取消')
       return dish
     }
+    // 是否顺带点亮了红心，决定最后说哪句话
+    let alsoLiked = false
     try {
       await dishStore.toggleFavorite(dish.id)
+      const after = dishStore.byId(dish.id)
+      // 刚收藏 + 现在是灰心 → 点亮。取消收藏（isFavorite 为 false）不碰。
+      if (after?.isFavorite && !after.isEnabled) {
+        await dishStore.toggle(dish.id, true)
+        alsoLiked = true
+      }
     } catch {
       ui.showToast('收藏失败，请重试')
       return dish
     }
     const fresh = dishStore.byId(dish.id) ?? dish
     // 取消（只有 removable 时会发生）说「已取消收藏」，加收藏说菜名
-    ui.showToast(fresh.isFavorite ? `已收藏「${fresh.name}」` : `已取消收藏「${fresh.name}」`)
+    ui.showToast(
+      !fresh.isFavorite
+        ? `已取消收藏「${fresh.name}」`
+        : alsoLiked
+          ? `已收藏「${fresh.name}」，红心也点亮了`
+          : `已收藏「${fresh.name}」`,
+    )
     return fresh
   }
 

@@ -34,6 +34,21 @@ const tabs = [
 </template>
 
 <style scoped>
+/*
+ * 顶部两个角是圆的。
+ *
+ * 用户的原话：「tabbar 左上角和右上角是直角，优化下」。
+ * 起因是这块底栏本身是**浮在内容之上的一层**（`position: fixed` + 半透明
+ * + `backdrop-filter` 毛玻璃），页面内容从它下面滚过去。直角的话，
+ * 左右两条竖边会在屏幕两端各切出一道生硬的断口，看起来像浏览器把这块
+ * 裁掉了一条，而不是「内容滑到了一层玻璃下面」。
+ *
+ * 圆角和站点其它卡片用同一个 `--radius`，不另编一个新数字 ——
+ * 底栏就是一张贴在屏幕底边的卡，圆角大小没有理由和别的卡不同。
+ *
+ * 只圆上面两个角：下面两个角贴在视口底边，本来就看不见，
+ * 给它们圆角只会在 iOS 安全区那条横线上透出一丝背景色。
+ */
 .nav {
   position: fixed;
   left: 0;
@@ -46,6 +61,7 @@ const tabs = [
   background: rgba(255, 253, 251, 0.94);
   backdrop-filter: blur(14px) saturate(1.4);
   border-top: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 0 0;
   display: flex;
   z-index: 40;
 }

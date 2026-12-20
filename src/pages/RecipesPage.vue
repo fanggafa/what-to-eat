@@ -1,69 +1,43 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRouter } from 'vue-router'
 import { useDishStore } from '@/stores'
-import { CATEGORY_TAGS, FLAVOR_TAGS, MEAL_LABELS, type Dish } from '@/types'
-import { dishIcon } from '@/utils/dish-icon'
+import { type Dish, type WheelFilters } from '@/types'
 import { matchesDish } from '@/utils/filter'
-import DishCard from '@/components/DishCard.vue'
+import DishList from '@/components/DishList.vue'
 import EmptyState from '@/components/EmptyState.vue'
-import ChevronIcon from '@/components/ChevronIcon.vue'
 import PageHead from '@/components/PageHead.vue'
 import SearchBox from '@/components/SearchBox.vue'
-import DishActions from '@/components/DishActions.vue'
-import FavoriteToggle from '@/components/FavoriteToggle.vue'
+import FilterBar from '@/components/FilterBar.vue'
+import ResultBar from '@/components/ResultBar.vue'
+import FilterDrawer from '@/components/FilterDrawer.vue'
 
-const router = useRouter()
 const dishStore = useDishStore()
 
 const keyword = ref('')
-const flavor = ref('')
-const category = ref('')
-const onlyFavorite = ref(false)
 
-/**
- * 只看「已停用」。
+/*
+ * 筛选条件：**和转盘页同一个形状、同一个抽屉**（1.14.3）。
  *
- * 这个开关是跟着**计数**一起从候选池迁移过来的（用户原话：
- * 「候选池去掉后，那个启停计数的功能没挪到菜谱页，修一下」）。
+ * 用户原话：「转盘页面的筛选菜品挺好，复用一个到菜谱页面，
+ * 菜谱页面那个筛选项太丑，就不要了」。
  *
- * 为什么要连开关一起搬、而不是只显示一个数字：候选池页原先的头一行是
- * 「全部 N / 已启用 N / 自建 N」三段筛选，计数和「看哪些」是同一件事。
- * 只搬数字的话，用户在菜谱页看到「停用 2 道」却没有任何办法找到那两道 ——
- * 这正是他早先对统计卡提过的意见：「作用是啥，要么多显示点，要么去掉，能跳转也行」。
- * 停用的菜默认混在 542 道里，翻一遍要滑十几屏，所以计数必须能点。
+ * 这一页原本有五套东西回答「筛哪些菜」：
+ *   ① 关键词搜索框
+ *   ② 「只看收藏」开关胶囊
+ *   ③ 「已停用」开关胶囊
+ *   ④ 分类 chip 行（前 4 个 + 「更多 ▾」折叠区）
+ *   ⑤ 口味 chip 行（前 5 个 + 「更多 ▾」折叠区）
+ * 其中 ②③ 已经搬去「我的」下面的收藏管理 / 喜好管理两个独立页面，
+ * ④⑤ 换成转盘那条筛选条 + 抽屉。于是这一页**只剩「按条件筛」这一条路**，
+ * 并且用的是全站同一套控件。
+ *
+ * 抽屉的状态形状完全沿用 `WheelFilters`（时段 / 口味 / 分类数组）——
+ * 不新造一个「菜谱页专用的筛选类型」。同一个抽屉组件、同一个
+ * `matchesDish` 判据，两个页面就不可能给出不同答案。
  */
-const onlyDisabled = ref(false)
-
-/**
- * 筛选行的展开状态。
- *
- * 手机上 12 个口味 chip 横着排一定超出屏幕。早先是整行 `overflow-x: auto`，
- * 超出部分只能靠横向滑动去够 —— 用户不知道右边还有东西，等于筛选项消失。
- * 现在默认只露「常用」的几个，剩下的收进一行可换行的「展开」区。
- */
-const flavorExpanded = ref(false)
-const categoryExpanded = ref(false)
-
-/**
- * 「常用」取多少：按真实频次取前面几个，并且要保证「更多」挤得进同一行。
- *
- * 这些数字不是拍脑袋定的 —— 口味前 4 种（香/咸香/清淡/鲜）覆盖了
- * 518 道菜里的 700 多次命中，分类前 3 种（家常菜/减脂餐/疗养餐）覆盖了 546 次。
- *
- * 上限是版面算出来的：390px 宽下每行可用约 326px，
- * 「不限 + 5 个口味」正好 330px，把「更多 7 ▾」顶到第二行孤零零一个；
- * 取 4 个口味（230px）才轮到「更多」跟在同一行末尾。
- * 分类同理取 3 个。改这两个数之前先量一遍宽度。
- */
-const FLAVOR_COMMON = 5
-const CATEGORY_COMMON = 4
-
-const flavorCommon: readonly string[] = FLAVOR_TAGS.slice(0, FLAVOR_COMMON)
-const flavorRest: readonly string[] = FLAVOR_TAGS.slice(FLAVOR_COMMON)
-const categoryCommon: readonly string[] = CATEGORY_TAGS.slice(0, CATEGORY_COMMON)
-const categoryRest: readonly string[] = CATEGORY_TAGS.slice(CATEGORY_COMMON)
+const filters = ref<WheelFilters>({ mealTime: '', flavors: [], categories: [] })
+const drawerVisible = ref(false)
 
 /**
  * 菜谱页列出的是「全部菜品」，与候选池同一份数据。
@@ -73,58 +47,48 @@ const categoryRest: readonly string[] = CATEGORY_TAGS.slice(CATEGORY_COMMON)
  *
  * 不按「有没有做法」过滤：新加的菜可能还没写做法，
  * 但它确实是池里的菜，藏起来只会让用户以为「加了却没生效」。
- */
-const source = computed(() => {
-  // 收藏 × 停用 是交叉筛选：先按收藏缩范围，再按启用状态缩一次。
-  // 两者互斥使用没意义（停用的菜也可以收藏），所以是 AND 而不是二选一。
-  let list: readonly Dish[] = onlyFavorite.value ? dishStore.favorites : dishStore.dishes
-  if (onlyDisabled.value) list = list.filter((d) => !d.isEnabled)
-  return list
-})
-
-/**
- * 筛选项直接来自标签常量，不从当前数据里现算。
  *
- * 之前是扫 source 里出现过的 tag 再生成 chip，于是只看收藏（几道菜）时
- * 选项就只剩两三个，用户看到的就是「筛选项显示不全」。常量是全集，
- * 选中后没有结果由列表给出空态，不会让选项消失。
- *
- * 食材筛选去掉了：候选池已经有独立的食材页（按大类→小分类→食材三级走），
- * 菜谱页再放一行「水果/水产/肉禽」这种粗分桶，点下去筛选条件反而更含糊。
+ * **不再有 onlyFavorite / onlyDisabled 两个收窄**：这两个开关搬去了
+ * 「我的」页的收藏管理 / 喜好管理。菜谱页的定位回到「翻全部菜」，
+ * 想看收藏或者看停用的，各自有专门的页面。
  */
+const source = computed<readonly Dish[]>(() => dishStore.dishes)
 
 /*
  * 判据走 `matchesDish`，不在这里重写一遍 includes。
  *
- * 这一页和转盘页的区别只有**数据源**：这里可以是全部菜（含停用）、只看收藏，
+ * 这一页和转盘页的区别只有**数据源**：这里可以是全部菜（含停用），
  * 转盘只迭代启用的菜。「一条菜命中没命中」是同一个问题，答案必须只有一份 ——
  * 早先这里自建了一套单值判断（选择 chip 只存一个字符串），
- * 于是同一组条件在两个页面会给出不同结果。
+ * 于是同一组条件在两个页面会给出不同结果。现在连筛选条件的形状都一致了。
  */
 const filtered = computed(() =>
   source.value.filter((d) =>
     matchesDish(d, {
       keyword: keyword.value,
-      flavors: flavor.value ? [flavor.value] : [],
-      categories: category.value ? [category.value] : [],
+      mealTime: filters.value.mealTime,
+      flavors: filters.value.flavors,
+      categories: filters.value.categories,
     }),
   ),
 )
 
-const hasFilter = computed(() => Boolean(keyword.value.trim() || flavor.value || category.value))
+const hasFilter = computed(
+  () =>
+    Boolean(keyword.value.trim()) ||
+    Boolean(filters.value.mealTime) ||
+    filters.value.flavors.length > 0 ||
+    filters.value.categories.length > 0,
+)
+
 const hasAnyRecipe = computed(() => dishStore.dishes.length > 0)
+
 /*
  * 计数全部读 store 的 getter，不在这里重算。
  *
  * 这几个数原本在本页是 `dishes.length` / `enabledDishes.length` / 两者相减，
  * 我的页又各写了一遍同样的推导。这类「同一个数算两遍」不会立刻出错，但会漂：
  * 某天有人给收藏加了过滤条件，只改一处，两页显示的数字就不一致了。
- *
- * 启停计数是 1.9.5 从候选池页迁过来的（候选池删掉时它的「已启用 N」跟着没了，
- * 用户报「那个启停计数的功能没挪到菜谱页」）。两个数都要给出，因为只有其中一个
- * 说不清：只写「停用 2 道」看不出基数，只写「542 道」看不出有几道被关掉了。
- * `disabledCount` 同时也是下面那枚「已停用」开关的徽标数字 —— 数字和入口是
- * 同一个东西的两面。
  */
 const { totalCount, enabledCount, disabledCount, favoriteCount } = storeToRefs(dishStore)
 
@@ -140,11 +104,29 @@ const { totalCount, enabledCount, disabledCount, favoriteCount } = storeToRefs(d
  */
 function onDishChanged(): void {}
 
+/** 抽屉点了「确定」：落条件、收起抽屉。 */
+function applyFilters(next: WheelFilters): void {
+  filters.value = next
+  drawerVisible.value = false
+}
+
+/** 抽屉点了「重置」：回到「什么条件都没有」，关键词也一起清掉。 */
+function resetFilters(next: WheelFilters): void {
+  filters.value = next
+  /*
+   * 关键词也清掉，而不是只清抽屉里那三维。
+   *
+   * 抽屉底部那个「重置」在用户心里是「把这页的筛选都恢复原样」，
+   * 而他刚在搜索框里打过字 —— 只清抽屉的话，点了重置列表几乎没变，
+   * 看起来像没生效。转盘页的同名按钮也是这么处理的（它顺手关掉「只看收藏」）。
+   */
+  keyword.value = ''
+  drawerVisible.value = false
+}
 
 function clearFilters(): void {
   keyword.value = ''
-  flavor.value = ''
-  category.value = ''
+  filters.value = { mealTime: '', flavors: [], categories: [] }
 }
 
 onMounted(() => {
@@ -160,173 +142,56 @@ onMounted(() => {
     <!-- 搜索框统一走 SearchBox（1.12.0），和食材页共用一套。 -->
     <SearchBox v-model="keyword" placeholder="搜索菜名或食材" label="搜索菜谱" />
 
+    <!--
+      筛选区（1.14.3 重写）。
+
+      用户原话：「转盘页面的筛选菜品挺好，复用一个到菜谱页面，
+      菜谱页面那个筛选项太丑，就不要了」。
+
+      所以删掉的不是某一条样式，而是这一页整套自研筛选：
+      两行 chip（分类一行、口味一行），每行前 4~5 个 + 一个「更多 ▾」
+      折叠区，可展开时整块高度在 44px 和 120px 之间跳。它有三个问题：
+        · 和转盘页是两套完全不同的控件，同一件事两套代码；
+        · 「更多 ▾」展开后行数一变，下面列表整体下移，手指正在滑的位置会错开；
+        · 折叠状态是这一页独有的概念，跨页都不同步。
+
+      换成转盘那条 `FilterBar` + `FilterDrawer` 之后：一条固定高度的卡片，
+      点开才是抽屉，抽屉里时段 / 分类 / 口味三组一屏放得下，不需折叠。
+      两个页面从此共用同一个组件、同一个 `matchesDish` 判据。
+    -->
     <div v-if="hasAnyRecipe" class="filters">
+      <FilterBar
+        :filters="filters"
+        :count="filtered.length"
+        hint="按时段、口味、分类挑一挑"
+        @open="drawerVisible = true"
+      />
+
       <!--
-        只看收藏改成一枚「开关胶囊」，紧贴结果条。
+        结果条：只剩「共 N 道」+ 启用概况。
 
-        早先它和「最近添加」「按菜名」挤在同一行排序按钮里，三个并排分不清
-        谁是过滤谁是排序；那两个排序后来都删了（添加菜品的入口没了，
-        createdAt 全都一样，「最近添加」永远等于原顺序），只剩它一个，
-        再用「排序按钮组」的样式就名不副实了。
+        早先这里右侧还挂着「只看收藏」和「已停用」两个开关胶囊 ——
+        它们 1.14.3 搬去了「我的」页下面的收藏管理 / 喜好管理。
+        搬的理由是：筛选条回答「这道菜是什么」，那两个开关回答
+        「我要看哪一堆菜」，是两种不同层级的操作，挤在一起时
+        右侧 34px 的星星和左侧的计数条互相抢位置。
       -->
-      <div class="resultbar">
-        <div class="resultbar__left">
-          <span class="resultbar__count">
-            共 <strong>{{ filtered.length }}</strong> 道
-            <template v-if="onlyFavorite">收藏</template>
-            <template v-if="onlyDisabled">已停用</template>
-          </span>
-          <span class="resultbar__sep" aria-hidden="true">·</span>
-          <!--
-            启停计数（1.9.5 从候选池迁来）。
+      <!--
+        概况行（1.14.3 抽成 `ResultBar`）。
 
-            候选池页删掉时这个数字一起消失了，用户的原话是
-            「候选池去掉后，那个启停计数的功能没挪到菜谱页，修一下」。
+        收藏管理 / 喜好管理两页也要说「这一堆菜现在什么情况」，
+        所以这一行的样式不能再只长在这一页里 —— 抽成组件，三页共用一份。
 
-            全启用时只说「全部启用」—— 早先写的是「888 道全部启用」，
-            而左边那句已经说了「共 888 道」，同一个数字在 39px 里出现两次，
-            既占掉一整行又读着重复。停用时两个数都给：
-            只说「停用 2 道」看不出基数，只说「886 道」看不出有几道被关掉了。
-          -->
-          <span class="resultbar__state">
-            <template v-if="disabledCount">
-              能转 {{ enabledCount }} 道 · 停用 {{ disabledCount }} 道
-            </template>
-            <template v-else>全部启用</template>
-          </span>
-        </div>
+        内容本身没变：全启用时只说「全部启用」（左边已经说了「共 888 道」，
+        同一个数字不必在 39px 里出现两次）；停用时两个数都给，
+        因为只说「停用 2 道」看不出基数、只说「886 道」看不出关掉了几道。
 
-        <div class="resultbar__toggles">
-          <!--
-            「只看收藏」：和转盘页用的是同一个组件，外观只有一处定义。
-            compact 是因为这里塞在筛选条右侧，左右空间比转盘页紧。
-          -->
-          <FavoriteToggle
-            :on="onlyFavorite"
-            :count="favoriteCount"
-            compact
-            @toggle="onlyFavorite = !onlyFavorite"
-          />
-          <!--
-            「已停用」只在真有停用的菜时出现：一个写 0 的开关是个死控件，
-            点下去列表不变，反而让人以为坏了。徽标上的数字就是计数本身。
-          -->
-          <button
-            v-if="disabledCount"
-            type="button"
-            class="stattoggle"
-            :class="{ 'stattoggle--on': onlyDisabled }"
-            :aria-pressed="onlyDisabled"
-            @click="onlyDisabled = !onlyDisabled"
-          >
-            <span class="stattoggle__dot" aria-hidden="true" />
-            已停用
-            <span class="stattoggle__num">{{ disabledCount }}</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="filters__row">
-        <span class="filters__label">分类</span>
-        <div class="filters__body">
-          <div class="filters__chips">
-            <button
-              type="button"
-              class="chip chip--outline chip--reset"
-              :class="{ 'chip--active': !category }"
-              @click="category = ''"
-            >
-              不限
-            </button>
-            <button
-              v-for="c in categoryCommon"
-              :key="c"
-              type="button"
-              class="chip chip--outline"
-              :class="{ 'chip--active': category === c }"
-              :aria-pressed="category === c"
-              @click="category = category === c ? '' : c"
-            >
-              {{ c }}
-            </button>
-            <button
-              v-if="categoryRest.length"
-              type="button"
-              class="chip chip--more"
-              :class="{ 'chip--open': categoryExpanded || categoryRest.includes(category) }"
-              :aria-label="categoryExpanded ? '收起分类筛选' : `展开其余 ${categoryRest.length} 个分类`"
-              :aria-expanded="categoryExpanded"
-              @click="categoryExpanded = !categoryExpanded"
-            >
-              <ChevronIcon class="chip__arrow" :size="10" :weight="1.7" :open="categoryExpanded" />
-            </button>
-          </div>
-          <div v-if="categoryExpanded" class="filters__chips filters__chips--rest">
-            <button
-              v-for="c in categoryRest"
-              :key="c"
-              type="button"
-              class="chip chip--outline"
-              :class="{ 'chip--active': category === c }"
-              :aria-pressed="category === c"
-              @click="category = category === c ? '' : c"
-            >
-              {{ c }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="filters__row">
-        <span class="filters__label">口味</span>
-        <div class="filters__body">
-          <div class="filters__chips">
-            <button
-              type="button"
-              class="chip chip--outline chip--reset"
-              :class="{ 'chip--active': !flavor }"
-              @click="flavor = ''"
-            >
-              不限
-            </button>
-            <button
-              v-for="f in flavorCommon"
-              :key="f"
-              type="button"
-              class="chip chip--outline"
-              :class="{ 'chip--active': flavor === f }"
-              :aria-pressed="flavor === f"
-              @click="flavor = flavor === f ? '' : f"
-            >
-              {{ f }}
-            </button>
-            <button
-              v-if="flavorRest.length"
-              type="button"
-              class="chip chip--more"
-              :class="{ 'chip--open': flavorExpanded || flavorRest.includes(flavor) }"
-              :aria-label="flavorExpanded ? '收起口味筛选' : `展开其余 ${flavorRest.length} 个口味`"
-              :aria-expanded="flavorExpanded"
-              @click="flavorExpanded = !flavorExpanded"
-            >
-              <ChevronIcon class="chip__arrow" :size="10" :weight="1.7" :open="flavorExpanded" />
-            </button>
-          </div>
-          <div v-if="flavorExpanded" class="filters__chips filters__chips--rest">
-            <button
-              v-for="f in flavorRest"
-              :key="f"
-              type="button"
-              class="chip chip--outline"
-              :class="{ 'chip--active': flavor === f }"
-              :aria-pressed="flavor === f"
-              @click="flavor = flavor === f ? '' : f"
-            >
-              {{ f }}
-            </button>
-          </div>
-        </div>
-      </div>
+        这里只报数、不再是入口：想看停用那几道去「我的 → 喜好管理」。
+      -->
+      <ResultBar
+        :count="filtered.length"
+        :state="disabledCount ? `能转 ${enabledCount} 道 · 停用 ${disabledCount} 道` : '全部启用'"
+      />
     </div>
 
     <EmptyState v-if="!hasAnyRecipe" card>
@@ -340,44 +205,29 @@ onMounted(() => {
 
     <EmptyState v-else-if="!filtered.length" card>
       <template #icon>🔍</template>
-      <p>{{ onlyFavorite ? '还没有收藏的菜' : '筛选无结果' }}</p>
-      <p class="small">{{ onlyFavorite ? '点卡片右上角的星星就能收藏' : '换个关键词或清空筛选再试试' }}</p>
+      <p>筛选无结果</p>
+      <p class="small">换个关键词或清空筛选再试试</p>
       <template v-if="hasFilter" #action>
         <button type="button" class="btn btn--soft btn--sm" @click="clearFilters">清空筛选</button>
       </template>
     </EmptyState>
 
-    <div v-else class="list">
-        <DishCard
-          v-for="recipe in filtered"
-          :key="recipe.id"
-          class="recipe"
-          :name="recipe.name"
-          :icon="dishIcon(recipe.name, recipe.ingredientTags)"
-          :flavor-tags="recipe.flavorTags"
-          :category-tags="recipe.categoryTags"
-          :meal-labels="recipe.mealTimes.map((m) => MEAL_LABELS[m])"
-          :ingredients="recipe.ingredientTags"
-          @click="router.push(`/recipes/${recipe.id}`)"
-        >
-          <template #action>
-            <!--
-              启用开关在收藏左边。原先它在「候选池管理」页上，
-              而那一页列的就是这全部 542 道菜 —— 和菜谱页是同一份数据、同一批菜名，
-              两页重复到只差这一个开关，所以候选池页删掉，开关搬到这里。
+    <DishList v-else :dishes="filtered" removable @changed="onDishChanged" />
 
-              整块抽成 DishActions：同样的「启用 ｜ 停用 + 收藏星」在转盘结果卡上
-              也有一份，各写一遍就会一处改了另一处歪（用户指出过这个问题）。
-            -->
-            <DishActions
-              :dish="recipe"
-              removable
-              @toggled="onDishChanged"
-              @favorited="onDishChanged"
-            />
-          </template>
-        </DishCard>
-    </div>
+    <!--
+      筛选抽屉（1.14.3）。
+
+      和转盘页是**同一个组件、同一个 props 形状**（`WheelFilters`），
+      调它的方式也一模一样（`@apply` 落条件、`@reset` 清空、`@close` 收起）。
+      两页唯一不同的是「筛完之后在哪个数据源上迭代」。
+    -->
+    <FilterDrawer
+      :visible="drawerVisible"
+      :filters="filters"
+      @close="drawerVisible = false"
+      @apply="applyFilters"
+      @reset="resetFilters"
+    />
   </div>
 </template>
 
@@ -395,10 +245,22 @@ onMounted(() => {
  */
 
 /*
- * 筛选区：统计条 + 两行筛选。
+ * 筛选区（1.14.3）：一条筛选条 + 一行结果。
  *
- * 「共 N 道」和启停状态合并成一行里的两段，不再各占一行 ——
- * 见 `.resultbar__left` 的注释。
+ * 这一段原来有六块：统计条、两行 chip 筛选、各自的行布局、
+ * chip 尺寸补偿、「更多」箭头开关。用户说「菜谱页面那个筛选项太丑」，
+ * 于是整块换成了转盘页那条 `FilterBar` + `FilterDrawer`。
+ *
+ * 换掉的不只是外观，还有**这段 CSS 存在的理由**：
+ * 从前这里的每条数值都在跟「一行塞不塞得下」较劲 ——
+ * chip 内边距收到 8px、标签只能写两个字、字号不敢上 13px、
+ * 高度卡在 34px 以免整块超过 120px。那些约束全部来自
+ * 「筛选条件摊在页面上」这个决定。条件搬进抽屉之后，
+ * 页面上只剩一条固定高度的卡片，这些补偿一个都不需要了。
+ *
+ * 所以这里不再保留任何 `.filters__row` / `.filters__chips` /
+ * `.chip--more` / `.stattoggle` 规则：留着没人命中的规则，
+ * 下一个人会以为它们还在起作用。
  */
 .filters {
   margin-top: 14px;
@@ -408,328 +270,10 @@ onMounted(() => {
 }
 
 /*
- * 结果条：左边「共 N 道」，右边「只看收藏」开关。
+ * `.list` / `.recipe` 两条规则已搬进 `components/DishList.vue`（1.14.3）。
  *
- * 只有这一行是过滤/计数，下面两行是筛选，视觉上分开一层，
- * 免得又变成早先那种「三个按钮并排、分不清谁是谁」。
+ * 它们管的是「一列卡片之间怎么排、按下去怎么回弹」，和这一页筛什么菜无关。
+ * 收藏管理、喜好管理两个新页面要的是同一个列表，留着这份就等于让它们
+ * 各抄一遍 —— 用户的原话是「功能或者 ui 是一样的，尽量使用一套逻辑代码完成」。
  */
-.resultbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-/*
- * 左侧：一行计数 + 一句启停状态，用「·」隔开。
- *
- * 早先这里竖着两行（计数 21px + 状态 15px + 3px 间距 = 39px）。
- * 用户说这块占太多高度后并成一行：去掉重复的数字之后，
- * 「共 888 道 · 全部启用」约 130px，右边两枚开关最宽约 174px，
- * 加上 10px 间距仍在 358px 内，不需要折行。
- */
-.resultbar__left {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.resultbar__count {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.resultbar__count strong {
-  font-size: 14px;
-  color: var(--primary);
-  font-weight: 800;
-}
-
-/* 分隔点：纯装饰，读屏跳过（见模板上的 aria-hidden） */
-.resultbar__sep {
-  color: var(--muted);
-  opacity: 0.55;
-}
-
-/*
- * 启停状态行：11px、muted 色。
- *
- * 对比度按 --muted 在 --bg(#fff9f5) 上算约 4.6:1，过 AA。
- * 不用 --primary：这一行的作用是提供基数，不是催用户注意，
- * 而下面的两枚开关已经是粉色的，再抢一次就分不出主次。
- */
-.resultbar__state {
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.resultbar__toggles {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-/*
- * 「已停用」开关。
- *
- * 外形和「只看收藏」同高同圆角，但**不抢粉色** —— 停用是次要状态
- * （多数人从不碰它），所以用灰描边区分层级；选中时给一层浅灰底
- * 而不是粉色渐变，因为它表达的是「这些不参与抽选」，
- * 拿一套「高亮＝好消息」的粉色去说这件事是反的。
- *
- * 左侧小圆点是空心的，和 EnabledSwitch 里停用态的视觉一致：
- * 全站的「停用」都长这样，不需要在每处重新学一遍。
- *
- * 类名从 favtoggle--off 改成 stattoggle，是为了让它和收藏开关彻底分开。
- * 收藏开关已经搬进 `components/FavoriteToggle.vue`（转盘页也用它），
- * 如果这里继续挂着 .favtoggle 基类，就等于半个控件还留在页面里 ——
- * 改组件的时候会以为页面上的样式已经没用了。
- */
-.stattoggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 15px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--ink-soft);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-}
-
-.stattoggle__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  border: 1.5px solid currentColor;
-  flex-shrink: 0;
-  opacity: 0.5;
-  transition: opacity 0.15s ease;
-}
-
-.stattoggle__num {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 0 5px;
-  border-radius: 8px;
-  background: var(--fill);
-  color: var(--muted);
-  line-height: 15px;
-}
-
-.stattoggle--on {
-  border-color: rgba(92, 75, 82, 0.28);
-  background: var(--seg-fill);
-  color: var(--ink-soft);
-}
-
-.stattoggle--on .stattoggle__dot {
-  opacity: 1;
-}
-
-.stattoggle--on .stattoggle__num {
-  background: rgba(255, 255, 255, 0.7);
-  color: var(--ink-soft);
-}
-
-/*
- * 一组筛选 = 一行：短标签 + chips。
- *
- * 这段布局改过三轮，每一轮都是被同一件事逼的 —— 「更多」掉到第二行：
- * - 最早是「左边 50px 标签列 + 右边 chips」：标签列白吃 50px，
- *   只剩 300px，塞不下「5 个 chip + 更多」，两组各拖一条尾巴。
- * - 1.9.x 改成标签独占一行、chips 拿满 348px，两行都不折了，
- *   但两组各多出一个 14px 标签行 + 6px 间距，整块 156px。
- * - 1.13.3 折回并排，靠两件事同时成立才不折行：
- *   标签缩到两字（24px，见下方 .filters__label 注释）、
- *   chip 内边距从 10px 收到 8px（见 .filters__chips .chip）。
- *   两个条件缺一个就会退回第二行 —— 改这里任何一项都先量宽度。
- */
-.filters__row {
-  display: flex;
-  /*
-   * 顶部对齐 + 标签 34px 行高（= chip 高度，见 .filters__chips .chip）。
-   *
-   * 用 `align-items: center` 更省事，但只在未展开时成立：点开「更多」后
-   * chips 变两行，居中的标签会飘到两行中间，读者分不清它管哪一行。
-   * 钉住行高之后，两种情况标签都和第一行 chip 垂直居中。
-   */
-  align-items: flex-start;
-  gap: 8px;
-}
-
-/*
- * 标签和 chips 并排，不再独占一行。
- *
- * 早先是「标签占一行、chips 占一行」，每行 48px；两行就吃掉 96px，
- * 加上统计条 39px，整块 156px —— 用户原话「这红框一块占了好多高度」。
- *
- * 并排的前提是标签够短：390px 宽下每行可用 358px，
- * 「分类 + chips 314px + 8px 间距」= 346px、「口味 + 318 + 8」= 350px，都放得下；
- * 而原来的「菜品分类」（48px）会撑到 370px 超出 12px。
- * 所以下面的文案必须是两字 —— 改回四字会立刻把 chips 挤到第二行。
- */
-.filters__label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--muted);
-  /* 34px = chip 高度，让两字标签和第一行 chip 垂直居中（见 .filters__row） */
-  line-height: 34px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.filters__body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-/*
- * 常用 chip 一行排开，超出就换行 —— 不再横向滚动。
- * 换行而不是横向滚动，是为了让「还有更多」这件事一直可见：
- * 滚出屏幕的选项用户根本不知道存在，而换行会把它们摆到眼皮底下。
- */
-.filters__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.filters__chips--rest {
-  padding-top: 2px;
-  animation: chips-in 0.16s ease;
-}
-
-@keyframes chips-in {
-  from {
-    opacity: 0;
-    transform: translateY(-3px);
-  }
-}
-
-/*
- * 筛选 chip 的**尺寸**（外观走全局 `.chip--outline`）。
- *
- * 改之前这两行是七个 `--chip-fill`（#fadbe4）实心粉块连着排，没有任何间隙感 ——
- * 一整排糊成一条粉带，看不出是七个独立的可点项，和食材页那种
- * 「白底 + 淡粉描边、圆润透气」的观感差得很远。现在两页共用 `.chip--outline`。
- *
- * 高度 28 → 34px：28px 是上一版为了塞进一行压出来的，文字上下只剩 8px，
- * 看着又扁又挤。34px 接近食材页的 36px，而 360px 宽下整块仍只有 114px
- * （e2e 卡的是 ≤120px，还有 6px 余量）。
- *
- * **宽度一个像素都没动**（font-size 12px + padding 0 8px 原样保留）。
- * 这不是偷懒：这一行要同时装下两字标签 + 全部 chips，实测 360px 宽下
- * 余量正好是 0px（需 294 / 可用 294），字号 13px 或内边距 10px 都会
- * 让「面粉」那行折成两行、整块从 114px 涨到 150px+。
- * 高度可以加（不影响横向排布），宽度一点都不能加。
- */
-.filters__chips .chip {
-  height: 34px;
-  padding: 0 8px;
-  font-size: 12px;
-}
-
-/*
- * 「不限」用中性字色，避免和右边一排具体选项抢注意力。
- * 字色不能是 --muted：它在浅粉底上只有 3.9:1，够不着 4.5。
- * 用 --ink-soft 就回到 8.1:1（白底），权重仍然比选中态低。
- *
- * 选中态的粉底 + 深粉字 + 加深描边已由全局 `.chip--outline.chip--active` 负责，
- * 这里只留「未选中时字色要比别人淡」这一件事。
- */
-.chip--reset {
-  color: var(--ink-soft);
-}
-
-/*
- * 「更多 N / 收起」不是筛选项，是一个开关 —— 所以不能长得像筛选项。
- *
- * 早先是虚线描边 + 粉字：虚线在实色 chip 堆里像「这里还缺一块」，
- * 和旁边圆润的糖果 chip 完全不是一套语言。现在改成浅粉实底、
- * 字重 700，跟 chip 同高但一眼能看出层级不同。
- */
-/*
- * 「更多」只是一个箭头按钮。
- *
- * 早先写作「更多 8 ⌄」：占 69~76px，正好把一行里最后那点空间吃光，
- * 逼得后面的选项换行；而「更多」本身不是筛选项，带上文案还容易被当成
- * 一个叫「更多 8」的选项。缩成一个 30px 宽、与 chip 同高的圆角方块之后，
- * 一行能多放一个真选项，它的角色也一眼就看懂了。
- *
- * 高度必须跟着 chip 走（34px）：早先写死 28px，chip 加高之后它会矮一截、
- * 顶部对齐后下半截空着，看着像没对齐。
- *
- * 它是**开关不是选项**，所以不带 `.chip--outline`（那意味着白底）——
- * 留在一排白卡里当场就分不出哪个是筛选、哪个是展开。
- * 浅粉底 + 主题色字正好和 `.chip__arrow` 的层级对上。
- */
-.chip--more {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 34px;
-  padding: 0;
-  border-color: transparent;
-  background: var(--primary-soft);
-  color: var(--primary-dark);
-}
-
-.chip--more:active {
-  transform: scale(0.96);
-}
-
-/* 展开时变成实心主题色，和「已展开」这个状态对应 */
-.chip--more.chip--open {
-  background: var(--accent-fill);
-  color: var(--accent-ink);
-}
-
-/*
- * 「更多 / 收起」的箭头。
- *
- * 图标本体是 `ChevronIcon`（那段折线 SVG 原本在本页内联了两份、
- * 全项目五份）。这里只管位置：`margin-top: 1px` 是让它和 11px 的文字
- * 在视觉中线上对齐 —— 早先用字符 `▾`（U+25BE）时它会往下掉半格，
- * 因为它跟着正文字体的基线走。
- */
-.chip__arrow {
-  flex-shrink: 0;
-  margin-top: 1px;
-}
-
-.list {
-  margin-top: 14px;
-}
-
-/*
- * 卡片本体是 <DishCard>，图标底托、标签配色、深色「最佳匹配」都在组件里。
- * 这里只剩列表项自己的两件事：间距，和按下时的一下回弹。
- */
-.recipe {
-  margin-bottom: 12px;
-  cursor: pointer;
-  transition: transform 0.12s ease, box-shadow 0.15s ease;
-}
-
-.recipe:active {
-  transform: scale(0.99);
-  box-shadow: var(--shadow-lift);
-}
 </style>

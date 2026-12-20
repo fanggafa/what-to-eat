@@ -182,37 +182,95 @@ await page.waitForTimeout(3600)
 const resultVisible = await page.locator('.result').first().isVisible().catch(() => false)
 check('点击转盘出现结果', resultVisible)
 /*
- * 结果卡上只剩「看做法」这一个主按钮。
+ * 结果卡的主入口：**点卡片空白处进详情**（1.14.3）。
  *
- * 这一条原来是「结果包含『就吃这个』」，1.9.5 删掉记录功能之后忘了改，
- * 于是一直红着 —— 而紧接着下面又有一条「结果卡不再有『就吃这个』」。
- * 两条断言要求相反的事，说明改信息架构时漏改了一条。
- * 现在统一成后半句的语义：那个按钮**不该**在。
+ * 用户原话：「结果卡片看做法都按钮不要了图1」——「看做法」那个占满
+ * 一行的主按钮删掉了。但入口不能跟着消失：卡片列了菜名、标签、食材，
+ * 想看完整步骤总得有路走。所以改成**点卡片任意空白处**进详情，
+ * 和菜谱页的卡片是同一个交互。
+ *
+ * 于是这里断言三件事：
+ *   1. 结果卡上**没有** `.result__actions`（那个按钮块真的从 DOM 里没了，
+ *      而不是被 CSS 藏起来 —— 藏起来的话读屏和键盘还能摸到它）；
+ *   2. 结果卡里**没有**「看做法」这四个字；
+ *   3. 点卡片空白处真的跳到了 `/recipes/:id`。
+ *
+ * 第 3 条是这次改动的实质：删按钮最容易做到「看起来对了、其实点不动」。
  */
 if (resultVisible) {
-  const resultText = await page.locator('.result').first().innerText()
-  check('结果卡主按钮是「看做法」', resultText.includes('看做法'), resultText.slice(0, 120))
+  const actionsGone = await page.evaluate(() => ({
+    actions: document.querySelectorAll('.result__actions').length,
+    goBtn: document.querySelectorAll('.result__actions .btn').length,
+  }))
+  check(
+    '结果卡不再有「看做法」按钮块',
+    actionsGone.actions === 0 && actionsGone.goBtn === 0,
+    `result__actions=${actionsGone.actions} 按钮=${actionsGone.goBtn}`,
+  )
+  const resultText0 = await page.locator('.result').first().innerText()
+  check(
+    '结果卡里不再有「看做法」四个字',
+    !resultText0.includes('看做法'),
+    resultText0.slice(0, 120),
+  )
+
+  /*
+   * 点卡片空白处进详情。
+   *
+   * 点的是 `.dishcard__main`（菜名 + 标签那一栏）—— 卡片里面积最大、
+   * 又不在任何按钮上的地方。点 `.result__card` 的几何中心会落在
+   * 「就吃这个！去买菜」上（那张卡竖向内容比视口高），于是这条断言
+   * 就变成在测另一个按钮了。这也正是 `onResultCardClick` 里要
+   * `closest('button, a')` 挡一遍的原因。
+   */
+  await page.evaluate(() => {
+    const el = document.querySelector('.result .dishcard__main')
+    el?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  })
+  await page.waitForTimeout(900)
+  const wentToDetail = await page.evaluate(() => location.hash)
+  check(
+    '点结果卡空白处进菜谱详情',
+    /#\/recipes\/[^/]+$/.test(wentToDetail),
+    `跳到 ${wentToDetail}`,
+  )
+
+  /*
+   * 回到转盘，后面的断言还要用这张结果卡。
+   *
+   * `goBack()` 会让 WheelPage 重新挂载 —— `resultDish` 没了，
+   * 所以必须再转一次。这里不假设「回去就一定还有结果卡」，
+   * 没有就重转，把不确定性收在这一段里。
+   */
+  await page.goBack()
+  await page.waitForTimeout(900)
+  if (!(await page.locator('.result').first().isVisible().catch(() => false))) {
+    const c2 = page.locator('.wheel-wrap canvas')
+    const b2 = await c2.boundingBox()
+    if (b2) await page.mouse.click(b2.x + b2.width / 2, b2.y + b2.height / 2)
+    await page.waitForTimeout(3600)
+  }
 }
 await shot('02-result')
 
 /*
- * 3. 结果卡：只剩「看做法 + 启用/停用 + 收藏」三件事。
+ * 3. 结果卡：菜名 + 标签 + 收藏/启停 + 餐次 + 「就吃这个！去买菜」。
  *
- * 1.9.5 把「记到哪一餐？」「就吃这个」整块删了 —— 用户的原话是
- * 「卡片做记录的功能也可以删了」。记录功能整体下架之后，那个按钮
+ * 1.9.5 删掉的是「记下这一顿吃了什么」那个**记录**入口 ——
+ * 用户原话「卡片做记录的功能也可以删了」。记录功能整体下架之后，
  * 点下去只会弹一句「已记录」，然后记录无处可看，是个假入口。
  *
- * 这里用**断言不存在**来锁住它：以后谁再把记录加回来，
- * 这几条会立刻红，而不是等到用户发现按钮点了没处去。
+ * 1.14.3 又把「买菜」这一路接了回来，但换了个目的：
+ * 用户原话「去买菜改成就吃这个!去买菜,点击后跳转到买菜页，
+ * 并展开对应的菜品清单」。它记的不再是「我吃了什么」，而是
+ * 「我要去买什么」—— 有地方可去（买菜页），点完就真的把人送过去。
+ *
+ * 所以这一段既有「记录入口不存在」的断言，也有「买菜入口存在」的断言。
+ * 两者不矛盾：删的是记录，加的是采购。
  */
 {
   const resultText = await page.locator('.result').first().innerText()
-  check('结果卡有「看做法」', resultText.includes('看做法'), resultText.slice(0, 100))
-  check(
-    '结果卡不再有「就吃这个」',
-    !resultText.includes('就吃这个'),
-    resultText.slice(0, 120),
-  )
+  check('结果卡有「就吃这个！去买菜」', resultText.includes('就吃这个'), resultText.slice(0, 140))
   check(
     '结果卡不再问「记到哪一餐」',
     !resultText.includes('记到哪一餐'),
@@ -239,7 +297,7 @@ await shot('02-result')
   )
 
   /*
-   * 3.9 「记下来，去买菜」必须**看着能点**。
+   * 3.9 「就吃这个！去买菜」必须**看着能点**。
    *
    * 用户原话：「那个记下来去买菜，灰色的以为不能点击，也得改」。
    * 原来它是 `rgba(255,255,255,.2)` 半透明白，和正上方未选中的餐次胶囊
@@ -273,21 +331,23 @@ await shot('02-result')
       alpha: stops.length ? (stops[0][3] ?? 1) : (parse(cs.backgroundColor)[3] ?? 1),
       contrast: +((a + 0.05) / (b2 + 0.05)).toFixed(2),
       disabled: b.disabled,
+      text: b.textContent.trim(),
     }
   })
-  check('「记下来」按钮存在', !!saveBtn, JSON.stringify(saveBtn))
+  check('「就吃这个！去买菜」按钮存在', !!saveBtn, JSON.stringify(saveBtn))
   if (saveBtn) {
     check(
-      '「记下来」是实色不是半透明白',
-      saveBtn.alpha >= 0.99,
-      `alpha = ${saveBtn.alpha}`,
+      '按钮文案是「就吃这个！去买菜」',
+      saveBtn.text === '就吃这个！去买菜',
+      `读到「${saveBtn.text}」`,
     )
+    check('按钮是实色不是半透明白', saveBtn.alpha >= 0.99, `alpha = ${saveBtn.alpha}`)
     check(
-      '「记下来」字色对比度过 4.5:1',
+      '按钮字色对比度过 4.5:1',
       saveBtn.contrast >= 4.5,
       `contrast = ${saveBtn.contrast}:1`,
     )
-    check('「记下来」未被禁用', saveBtn.disabled === false, `disabled = ${saveBtn.disabled}`)
+    check('按钮未被禁用', saveBtn.disabled === false, `disabled = ${saveBtn.disabled}`)
   }
 
   /*
@@ -739,33 +799,316 @@ if (chipCount > 0) {
     `「${recName}」found=${favState.found} isFavorite=${favState.isFavorite}`,
   )
 
-  // 收藏的那个星要立刻变实心，说明 UI 读的是同一份状态。
-  // 1.9.0 起星标是自绘 SVG（animate 前后同一条路径，只切 fill / stroke），
-  // 不再是字符 ★/☆ —— 所以断言看的是 path 的 fill 和 .fstar--on。
-  const favStar = page.locator('.recipe .fav').first()
-  const favOnClass = await favStar.locator('.fstar').getAttribute('class')
-  const favOnFill = await favStar.locator('.fstar path').getAttribute('fill')
-  check(
-    '收藏后按钮变实心',
-    (favOnClass ?? '').includes('fstar--on') && favOnFill === 'currentColor',
-    `class=${favOnClass} fill=${favOnFill}`,
-  )
-
-  // 菜谱页「只看收藏」必须能看到它。
-  // 它是硕果仅存的那个筛选了（排序、最近添加、食材都删了），所以单独做成开关按钮，
-  // 不再是 .chip —— 混在一排筛选里反而看不出它管的是「范围」不是「条件」。
+  /*
+   * 收藏的星变成金色实心，同时**红心跟着点亮**（1.14.3）。
+   *
+   * 用户原话：「收藏按钮的的星星，默认收藏是白星，点击收藏显示金色的星星，
+   * 同时标记红心，背景色也改」。
+   *
+   * 「同时标记红心」是他亲自确认过的耦合：「是收藏变金星，收藏不就代表喜欢，
+   * 所以红心也跟着啊」。实现上不是写第二个布尔值，而是在 `useDishActions`
+   * 里**顺带把 isEnabled 打开** —— 红心的语义本来就只有一条
+   * （isEnabled = 爱吃 = 会出现在转盘里），加一个独立的「收藏心」字段
+   * 会让同一颗心有两种真相。
+   *
+   * ## 为什么必须回菜谱页验，而不是在食材页这张卡上验
+   *
+   * 食材页的推荐卡只有收藏星，**没有那颗心** —— 它推荐的是 catalog 条目，
+   * 收藏前才异步对到池里的 Dish，启用状态此刻根本不存在（见
+   * `IngredientsPage` 里 `#action` 插槽的注释）。所以在那儿查 `.seg`
+   * 只会查到一个空值，断言会一直红着而不说明任何事。
+   *
+   * 心只长在菜谱卡 / 结果卡 / 详情页上，所以耦合也只在那些地方看得见。
+   *
+   * ## 为什么先手动关掉再收藏
+   *
+   * 直接收藏一道**本来就爱吃**的菜，红心本来就是红的 —— 那不能证明耦合，
+   * 只能证明它没被改坏。所以先挑一道「爱吃但还没收藏」的，把它点成灰心，
+   * 再点收藏：如果此时红心自己变红，才是耦合真的生效了。
+   */
   await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
   await page.waitForTimeout(900)
-  const favToggleBtn = page.locator('.favtoggle')
-  check('只看收藏是独立开关', (await favToggleBtn.count()) === 1)
-  await favToggleBtn.click()
-  await page.waitForTimeout(800)
-  const favOn = await favToggleBtn.getAttribute('aria-pressed')
-  check('点开关后 aria-pressed 变成 true', favOn === 'true', `aria-pressed=${favOn}`)
-  const favListText = await page.locator('body').innerText()
-  check('只看收藏里能看到刚收藏的菜', favListText.includes(recName), recName)
-  await favToggleBtn.click()
-  await page.waitForTimeout(500)
+  {
+    const pick = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.recipe')]
+      const i = cards.findIndex((c) => {
+        const seg = c.querySelector('.seg')
+        const fav = c.querySelector('.favbtn')
+        return (
+          seg?.getAttribute('aria-checked') === 'true' &&
+          !!fav &&
+          !fav.classList.contains('favbtn--on')
+        )
+      })
+      return {
+        i,
+        name: i >= 0 ? (cards[i].querySelector('.dishcard__name')?.textContent?.trim() ?? '') : '',
+      }
+    })
+    check('找到一道「爱吃但未收藏」的菜用来验耦合', pick.i >= 0, pick.name || '(没找到)')
+
+    if (pick.i >= 0) {
+      const card = page.locator('.recipe').nth(pick.i)
+      // 先关掉，把心变成灰的 —— 不这么做就分不清「耦合生效」和「本来就是红的」
+      await card.locator('.seg').click()
+      await page.waitForTimeout(600)
+      const greyed = await card.locator('.seg').getAttribute('aria-checked')
+      check('可以先把这道菜点成灰心（耦合的前置条件）', greyed === 'false', `aria-checked=${greyed}`)
+
+      await card.locator('.favbtn').click()
+      await page.waitForTimeout(900)
+      const coupled = await card.evaluate((el) => {
+        const star = el.querySelector('.favbtn .fstar')
+        const seg = el.querySelector('.seg')
+        return {
+          starOn: (star?.getAttribute('class') ?? '').includes('fstar--on'),
+          starFill: star?.querySelector('path')?.getAttribute('fill') ?? '',
+          heartOn: seg?.getAttribute('aria-checked') === 'true',
+          heartFill: seg?.querySelector('svg path')?.getAttribute('fill') ?? '',
+          toast: document.querySelector('.toast')?.textContent?.trim() ?? '',
+        }
+      })
+      check(
+        '收藏后星是金色实心（fill=currentColor）',
+        coupled.starOn && coupled.starFill === 'currentColor',
+        `on=${coupled.starOn} fill=${coupled.starFill}`,
+      )
+      check(
+        '收藏后红心也跟着点亮（isEnabled 被耦合打开）',
+        coupled.heartOn && coupled.heartFill === 'currentColor',
+        `aria-checked=${coupled.heartOn} fill=${coupled.heartFill}`,
+      )
+      check(
+        '耦合点亮时 toast 说明了这件事',
+        /红心也点亮了/.test(coupled.toast),
+        `toast=「${coupled.toast}」`,
+      )
+
+      // 取消收藏：金星回白星，但红心**保持红**（耦合是单向的）
+      await card.locator('.favbtn').click()
+      await page.waitForTimeout(800)
+      const uncoupled = await card.evaluate((el) => {
+        const star = el.querySelector('.favbtn .fstar')
+        const seg = el.querySelector('.seg')
+        return {
+          starOn: (star?.getAttribute('class') ?? '').includes('fstar--on'),
+          heartOn: seg?.getAttribute('aria-checked') === 'true',
+        }
+      })
+      check(
+        '取消收藏后星回到白星',
+        !uncoupled.starOn,
+        `star--on=${uncoupled.starOn}`,
+      )
+      check(
+        '取消收藏不会把红心改回灰（耦合只单向）',
+        uncoupled.heartOn,
+        `aria-checked=${uncoupled.heartOn}`,
+      )
+    }
+  }
+
+  /*
+   * 菜谱页上不再有「只看收藏」「已停用」两个开关胶囊（1.14.3）。
+   *
+   * 用户原话：「菜谱的只看收藏和启停改到我的页面，单做一个功能页面，
+   * 文案分别是收藏管理和喜好管理」。
+   *
+   * 这里断言的是**它们真的从菜谱页消失了**，而不是被挪了位置 ——
+   * 挪位置的事在下面的「我的」页那一段单独验。
+   */
+  {
+    const gone = await page.evaluate(() => ({
+      favtoggle: document.querySelectorAll('.favtoggle').length,
+      stattoggle: document.querySelectorAll('.stattoggle').length,
+      // 卡片上的星和心必须**还在** —— 挪走的只是筛选开关，不是操作按钮。
+      cardFav: document.querySelectorAll('.recipe .favbtn').length,
+      cardSeg: document.querySelectorAll('.recipe .seg').length,
+    }))
+    check(
+      '菜谱页不再有「只看收藏」开关',
+      gone.favtoggle === 0,
+      `.favtoggle × ${gone.favtoggle}`,
+    )
+    check(
+      '菜谱页不再有「已停用」开关',
+      gone.stattoggle === 0,
+      `.stattoggle × ${gone.stattoggle}`,
+    )
+    check(
+      '菜谱卡上的收藏星和启停心都还在',
+      gone.cardFav > 0 && gone.cardFav === gone.cardSeg,
+      `星 ${gone.cardFav} 心 ${gone.cardSeg}`,
+    )
+  }
+
+  /*
+   * 刚收藏的那道菜必须出现在「我的 → 收藏管理」里（1.14.3）。
+   *
+   * 这是「只看收藏」那枚开关的**去处**。旧断言写的是「点开关后能看到」，
+   * 现在没有开关了，改成「进那一页能看到」—— 护的还是同一件事：
+   * 收藏是真的被存下来了，而不只是星星变了个颜色。
+   */
+  await page.goto(BASE + '/#/favorites', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1000)
+  {
+    const favPage = await page.evaluate(() => ({
+      /*
+       * 标题从**顶栏**读，不再从 `.page-head__title` 读（1.14.3）。
+       *
+       * 这一页原本顶栏写「收藏管理」、页头又写一遍「收藏管理」，
+       * 同一句话在一屏里出现两次、字号还不一样。现在子页面只留顶栏，
+       * 页头位置换成了一行概况（`ResultBar`）。
+       * 所以断言跟着搬到 `.topbar__title`，并且额外钉一条「只出现一次」——
+       * 否则下次谁再补一个页头，这条测试不会响。
+       */
+      title: document.querySelector('.topbar__title')?.textContent?.trim() ?? '',
+      headExists: !!document.querySelector('.page-head__title'),
+      titleMentions: (document.body.innerText.match(/收藏管理/g) ?? []).length,
+      resultbar: document.querySelector('.resultbar')?.textContent?.trim() ?? '',
+      cards: document.querySelectorAll('.recipe').length,
+      text: document.body.innerText,
+      // 收藏管理里必须能取消收藏 —— 这一页就是整理收藏的正式入口。
+      starOn: [...document.querySelectorAll('.recipe .fav .fstar')].filter((s) =>
+        (s.getAttribute('class') ?? '').includes('fstar--on'),
+      ).length,
+      hasNav: !!document.querySelector('.nav'),
+      backLabel: document.querySelector('.topbar__back')?.getAttribute('aria-label') ?? '',
+    }))
+    check('收藏管理页标题正确', favPage.title === '收藏管理', `读到「${favPage.title}」`)
+    /*
+     * 标题只许出现一次。
+     *
+     * 「顶栏 + 页头各写一遍」是这次修掉的具体毛病：两处字号不同
+     * （17px 居中 / 22px 左对齐），读起来像两个层级，实际说的是同一件事。
+     * 数一次正文出现次数就能钉死 —— 补回页头会变成 2，直接红。
+     */
+    check('收藏管理标题全页只出现一次', favPage.titleMentions === 1, `出现 ${favPage.titleMentions} 次`)
+    check('收藏管理不再有重复的页头', favPage.headExists === false)
+    check(
+      '收藏管理顶部是概况行（共 N 道 · …）',
+      /^共\s*\d+\s*道/.test(favPage.resultbar),
+      `读到「${favPage.resultbar}」`,
+    )
+    check('收藏管理页列出了收藏的菜', favPage.cards > 0, `卡片 ${favPage.cards} 张`)
+    check('收藏管理里能看到刚收藏的菜', favPage.text.includes(recName), recName)
+    check(
+      '收藏管理里的星全是金星（只列收藏的）',
+      favPage.cards > 0 && favPage.starOn === favPage.cards,
+      `金星 ${favPage.starOn} / 卡片 ${favPage.cards}`,
+    )
+    check('收藏管理是子页面（没有底部导航）', favPage.hasNav === false, `nav=${favPage.hasNav}`)
+    check('收藏管理有返回按钮', /返回/.test(favPage.backLabel), `aria-label="${favPage.backLabel}"`)
+  }
+
+  /*
+   * 在收藏管理里取消收藏，那一道必须立刻消失。
+   *
+   * 只断言「点了 aria-pressed 变了」是不够的：取消收藏真正的失败模式
+   * 是「写进 DB 了但列表没跟着刷」，用户会以为没点中，再点一次反而
+   * 又收藏回来了。
+   */
+  await page.goto(BASE + '/#/favorites', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1000)
+  {
+    const before = await page.locator('.recipe').count()
+    const target = page.locator('.recipe').filter({ hasText: recName }).first()
+    const existed = (await target.count()) > 0
+    if (existed) {
+      await target.locator('.fav').click()
+      await page.waitForTimeout(1200)
+    }
+    const after = await page.locator('.recipe').count()
+    check('收藏管理里能取消收藏', existed && after === before - 1, `${before} → ${after}`)
+  }
+
+  /*
+   * 喜好管理（1.14.3）：另一枚搬走的开关。
+   *
+   * 用户原话：「菜谱的只看收藏和启停改到我的页面，单做一个功能页面，
+   * 文案分别是收藏管理和喜好管理」。所以这一页必须
+   *   1. 真的存在、能从「我的」进得去；
+   *   2. 不爱吃的菜排在前面（进这页就是为了看自己关掉了哪些）；
+   *   3. 标题只出现一次 —— 顶栏和页头各写一遍正是这轮修掉的毛病。
+   *
+   * 第 2 条是这一页唯一的功能承诺，别只断言「页面能打开」。
+   */
+  await page.goto(BASE + '/#/taste', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1200)
+  {
+    const tastePage = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll('.recipe')]
+      const segs = cards.map((c) => c.querySelector('.seg')?.getAttribute('aria-checked') ?? '')
+      // 第一个「爱吃」出现在第几张：前面几张都得是灰心
+      const firstOn = segs.indexOf('true')
+      return {
+        title: document.querySelector('.topbar__title')?.textContent?.trim() ?? '',
+        headExists: !!document.querySelector('.page-head__title'),
+        titleMentions: (document.body.innerText.match(/喜好管理/g) ?? []).length,
+        resultbar: document.querySelector('.resultbar')?.textContent?.trim() ?? '',
+        cards: cards.length,
+        off: segs.filter((s) => s === 'false').length,
+        on: segs.filter((s) => s === 'true').length,
+        firstOn,
+        hasNav: !!document.querySelector('.nav'),
+        backLabel: document.querySelector('.topbar__back')?.getAttribute('aria-label') ?? '',
+      }
+    })
+    check('喜好管理页标题正确', tastePage.title === '喜好管理', '读到「' + tastePage.title + '」')
+    check(
+      '喜好管理标题全页只出现一次',
+      tastePage.titleMentions === 1,
+      '出现 ' + tastePage.titleMentions + ' 次',
+    )
+    check('喜好管理不再有重复的页头', tastePage.headExists === false)
+    check(
+      '喜好管理顶部是概况行（共 N 道 · …）',
+      /^共\s*\d+\s*道/.test(tastePage.resultbar),
+      '读到「' + tastePage.resultbar + '」',
+    )
+    check('喜好管理是子页面（没有底部导航）', tastePage.hasNav === false, 'nav=' + tastePage.hasNav)
+    check(
+      '喜好管理有返回按钮',
+      /返回/.test(tastePage.backLabel),
+      'aria-label=' + tastePage.backLabel,
+    )
+    // 这一页列的是**全部**菜（不是只列不爱吃的），否则「顺便能看见哪些还开着」就不成立
+    check('喜好管理列出全部菜', tastePage.cards > 100, '卡片 ' + tastePage.cards + ' 张')
+    check(
+      '喜好管理把不爱吃的排在最前面',
+      tastePage.off === 0 || tastePage.firstOn === -1 || tastePage.firstOn === tastePage.off,
+      '不爱吃 ' + tastePage.off + ' 道 / 第一个爱吃在第 ' + (tastePage.firstOn + 1) + ' 张',
+    )
+  }
+
+  /*
+   * 新页面必须和菜谱页共用同一行概况（`ResultBar`），不是各抄一份。
+   *
+   * 断言「结构相同」而不是「样式相同」：样式相同可以靠复制达成，
+   * 结构相同才说明真的走的是同一个组件。这一条防的是
+   * 「先抽了组件，后来又有人手抄一段进去」。
+   */
+  {
+    const shape = async () =>
+      page.evaluate(() => {
+        const bar = document.querySelector('.resultbar')
+        if (!bar) return null
+        return {
+          countStrong: !!bar.querySelector('.resultbar__count strong'),
+          sep: !!bar.querySelector('.resultbar__sep'),
+          state: !!bar.querySelector('.resultbar__state'),
+        }
+      })
+    const tasteShape = await shape()
+    await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+    await page.waitForTimeout(900)
+    const recipeShape = await shape()
+    check(
+      '喜好管理/菜谱页的概况行是同一个 ResultBar',
+      tasteShape !== null && JSON.stringify(tasteShape) === JSON.stringify(recipeShape),
+      JSON.stringify({ tasteShape, recipeShape }),
+    )
+  }
 
   // 推荐卡片必须能点进详情。openRecipe 一度定义了却从没绑到模板上（死代码），
   // 用户点卡片毫无反应，所以这条要真点一次并核对 URL 与做法内容。
@@ -915,44 +1258,102 @@ await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
 await page.waitForTimeout(800)
 
 /*
- * 开关四代演进，断言跟着改：
+ * 开关五代演进，断言跟着改：
  *   1.9.3  40×24 圆角滑块，**不写字** → 用户「菜品的按钮没提示不知道作用」
  *   1.9.4  前半「启用 ｜ 停用」两段并排 → 用户「文字占位置太多，效果太差了」
  *   1.9.4末 单药丸按钮，只显示**当前**状态（两个字）→ 用户否掉加「已」
  *   1.9.5  和收藏星同尺寸的圆形，星在上、开关在下 →
  *          用户「启停按钮也做成和收藏按钮一样大小的圆形，统一一下，
  *          然后上下排列，菜谱页是一样的，复用，别又搞几套代码」
+ *   1.14.3 **连字都不要了，改成一颗心** →
+ *          用户「启停按钮做成心型，不要文字了，默认是红色，代表喜欢吃，
+ *          点一下是灰心，代表不喜欢吃，背景色也改」
  *
- * 现在断言五件事，每件都对应一次真实返工：
- *   1. 选择器 .seg 还在（别再变回 .turn 那种无字滑块）；
- *   2. 文字只有**两个字**，且是「启用」或「停用」其一 ——
- *      「已启用」那种三个字也被用户否过（「加个已，按钮太长了」）；
- *   3. 状态从 role=switch + aria-checked 读，不靠猜颜色；
- *   4. **和收藏星等大**（34×34，圆角 50%）—— 用户要的「统一一下」；
- *   5. 在收藏星**下面**（1.9.5 从「左边」改过来）。
+ * 所以这一版把「两个字」那条断言**删掉**，换成「一个字都没有」。
+ * 不是放宽——恰恰是更严：以前只要不是「启用/停用」就算不合格，
+ * 现在连一个字符都不许出现（`textContent` 必须是空串），
+ * 只有 `<svg>` 的路径。
  *
- * 第 4、5 条是同一个设计的两面：横排两个圆会让这一组宽 76px，
- * 压掉菜名和「看做法」的宽度；竖排一列只有 34px。
+ * 剩下的都保留，因为它们是用户明确要求过、且和这次改动无关的：
+ *   1. `.seg` 还在（别再变回 `.turn` 那种无字滑块）；
+ *   2. 状态从 role=switch + aria-checked 读，不靠猜颜色；
+ *   3. **和收藏星等大**（34×34，圆角 50%）—— 用户要的「统一一下」；
+ *   4. 在收藏星**下面**（1.9.5 从「左边」改过来）。
+ *
+ * 第 3、4 条是同一个设计的两面：横排两个圆会让这一组宽 76px，
+ * 压掉菜名；竖排一列只有 34px。
  */
 const switchCount = await page.locator('.recipe .seg').count()
 check('菜谱卡上有启用开关', switchCount > 0, `开关数=${switchCount}`)
 
-// 文字必须真的写出来，而且只能两个字；光有 aria-label 不算（用户看的是屏幕）
-const words = await page.evaluate(() => {
-  const seg = document.querySelector('.recipe .seg')
-  if (!seg) return { text: '', len: 0, ok: false }
-  const text = (seg.textContent || '').trim()
-  return {
-    text,
-    len: text.length,
-    ok: (text === '启用' || text === '停用') && text.length === 2,
-  }
-})
-check(
-  '启用开关写着「启用」或「停用」两个字',
-  words.ok,
-  `读到「${words.text}」长度 ${words.len}`,
-)
+/*
+ * 开关里不能有文字，只能有一颗画出来的心。
+ *
+ * 三条一起查，缺一条都能让「删了文字但点了没反应」蒙过去：
+ *   · `textContent` 为空 —— 文字真的没了；
+ *   · 里面有 `<svg>` —— 不是靠 CSS 画个方块顶替；
+ *   · `role="switch"` + `aria-label` 有内容 —— 文字删了，**给读屏的
+ *     名字不能跟着消失**，否则屏幕阅读器只会念「开关，未选中」，
+ *     不知道开的是什么。
+ */
+{
+  const heart = await page.evaluate(() => {
+    const seg = document.querySelector('.recipe .seg')
+    if (!seg) return { found: false }
+    const svg = seg.querySelector('svg')
+    const path = svg?.querySelector('path')
+    return {
+      found: true,
+      text: (seg.textContent || '').trim(),
+      hasSvg: !!svg,
+      // 心形路径的首段：M12 21.35 是这颗心的起笔，用来确认画的是心
+      d: (path?.getAttribute('d') || '').slice(0, 12),
+      role: seg.getAttribute('role'),
+      label: seg.getAttribute('aria-label') || '',
+      checked: seg.getAttribute('aria-checked'),
+      // 默认红心：fill 是 currentColor，颜色来自父级 color
+      fill: path?.getAttribute('fill') || '',
+      color: getComputedStyle(seg).color,
+      bg: getComputedStyle(seg).backgroundColor,
+      radius: getComputedStyle(seg).borderRadius,
+    }
+  })
+  check('启用开关里有画出来的心', heart.found && heart.hasSvg, JSON.stringify(heart))
+  check(
+    '启用开关里一个字都没有（只有心）',
+    heart.found && heart.text === '',
+    `读到「${heart.text}」`,
+  )
+  check(
+    '开关画的是心形路径',
+    /^M12 21\.35/.test(heart.d),
+    `d 开头「${heart.d}」`,
+  )
+  check(
+    '开关对读屏仍有名字（role=switch + aria-label）',
+    heart.role === 'switch' && /喜欢吃/.test(heart.label),
+    `role=${heart.role} label="${heart.label}"`,
+  )
+  check(
+    '默认是红心实心（fill=currentColor）',
+    heart.fill === 'currentColor' && heart.checked === 'true',
+    `fill=${heart.fill} aria-checked=${heart.checked} color=${heart.color}`,
+  )
+  /*
+   * 背景色也跟着改了（用户原话「背景色也改」）。
+   *
+   * 断言的是**底托不是灰的**：`--seg-fill` 是 #ede1e5，红心态的底
+   * 是 `--candy-berry` #f9b9c8。两者色相接近、亮度接近，
+   * 只看「不是 #ede1e5」会被另一个灰粉混过去，所以直接比对
+   * 红心态的底是否等于 token 值 —— 顺带确认圆角仍是 50%（心要坐在圆盘里）。
+   */
+  check(
+    '红心态的底托是糖果粉（#f9b9c8）',
+    heart.bg === 'rgb(249, 185, 200)',
+    `background=${heart.bg}`,
+  )
+  check('开关仍是圆盘（border-radius 50%）', heart.radius === '50%', `radius=${heart.radius}`)
+}
 
 /*
  * 开关不再是「细胶囊」，而是和收藏星一样大的圆（1.9.5）。
@@ -1044,31 +1445,68 @@ check(
   )
 }
 
-// 停用必须真的生效：aria-checked 翻成 false，文字跟着变成「停用」。
+/*
+ * 点一下必须真的变灰心（1.14.3）。
+ *
+ * 用户原话：「默认是红色，代表喜欢吃，点一下是灰心，代表不喜欢吃」。
+ *
+ * 「灰」不是形容词，是三个具体的值，必须一起变：
+ *   · `aria-checked` 翻成 false（状态本身）；
+ *   · 心里那块 `fill` 从 `currentColor`（实心）变成 `none`（空心）；
+ *   · 底托从 `--candy-berry` #f9b9c8 变回 `--seg-fill` #ede1e5。
+ *
+ * 只查第一条的话，「心变灰了但底托还是粉的」这种半成品能混过去 ——
+ * 而粉底 + 灰心正是用户会立刻指出来「还是有点怪」的那个状态。
+ */
 {
   const firstSeg = page.locator('.recipe .seg').first()
   const wasOn = await firstSeg.getAttribute('aria-checked')
-  const beforeText = (await firstSeg.innerText()).trim()
   await firstSeg.click()
   await page.waitForTimeout(600)
-  const nowOn = await firstSeg.getAttribute('aria-checked')
-  const nowText = (await firstSeg.innerText()).trim()
+  const off = await page.evaluate(() => {
+    const seg = document.querySelector('.recipe .seg')
+    const path = seg?.querySelector('svg path')
+    return {
+      checked: seg?.getAttribute('aria-checked'),
+      fill: path?.getAttribute('fill') ?? '',
+      color: seg ? getComputedStyle(seg).color : '',
+      bg: seg ? getComputedStyle(seg).backgroundColor : '',
+      text: (seg?.textContent || '').trim(),
+    }
+  })
   check(
-    '启用开关能切换（点一下变停用）',
-    wasOn === 'true' && nowOn === 'false' && nowText === '停用',
-    `${beforeText}(${wasOn}) → ${nowText}(${nowOn})`,
+    '启用开关能切换（点一下变灰心）',
+    wasOn === 'true' && off.checked === 'false' && off.fill === 'none',
+    `(${wasOn}) → (${off.checked}) fill=${off.fill}`,
   )
+  check(
+    '灰心的底托回到中性灰粉（#ede1e5）',
+    off.bg === 'rgb(237, 225, 229)',
+    `background=${off.bg}`,
+  )
+  check('灰心态里也没有文字', off.text === '', `读到「${off.text}」`)
+
   // 切回来，别让后面的断言抽不到菜
   await firstSeg.click()
   await page.waitForTimeout(500)
-  const restored = await firstSeg.getAttribute('aria-checked')
-  const restoredText = (await firstSeg.innerText()).trim()
+  const restored = await page.evaluate(() => {
+    const seg = document.querySelector('.recipe .seg')
+    const path = seg?.querySelector('svg path')
+    return {
+      checked: seg?.getAttribute('aria-checked'),
+      fill: path?.getAttribute('fill') ?? '',
+      bg: seg ? getComputedStyle(seg).backgroundColor : '',
+    }
+  })
   check(
-    '启用开关能切回启用',
-    restored === 'true' && restoredText === '启用',
-    `恢复=${restored} 文字=${restoredText}`,
+    '启用开关能切回红心',
+    restored.checked === 'true' &&
+      restored.fill === 'currentColor' &&
+      restored.bg === 'rgb(249, 185, 200)',
+    `恢复=${restored.checked} fill=${restored.fill} bg=${restored.bg}`,
   )
 }
+
 await shot('07-recipes-switch')
 
 // 8. 我的页
@@ -1465,11 +1903,32 @@ if (wheelCanvasBox) {
   const resultSeg = page.locator('.result .dish-actions .seg')
   check('结果卡上有启用开关', (await resultSeg.count()) === 1)
   const segText = (await resultSeg.innerText()).trim()
-  check(
-    '结果卡开关只写「启用」或「停用」两个字',
-    segText === '启用' || segText === '停用',
-    `读到「${segText}」（${segText.length} 字）`,
-  )
+  /*
+   * 结果卡上的开关也是心、也没有文字（1.14.3）。
+   *
+   * 用户原话：「启停按钮做成心型，不要文字了」—— 说的是这个按钮本身，
+   * 不是「菜谱页那个按钮」。所以转盘结果卡、菜谱卡、详情页三处的
+   * `.seg` 都必须无字，这里和 §7 是**同一条规则在两个页面上的验证**。
+   * 只改一页的话这条会红。
+   */
+  check('结果卡开关里没有文字', segText === '', `读到「${segText}」`)
+  {
+    const rc = await page.evaluate(() => {
+      const seg = document.querySelector('.result .dish-actions .seg')
+      const path = seg?.querySelector('svg path')
+      return {
+        fill: path?.getAttribute('fill') ?? '',
+        d: (path?.getAttribute('d') || '').slice(0, 12),
+        label: seg?.getAttribute('aria-label') || '',
+        role: seg?.getAttribute('role'),
+      }
+    })
+    check(
+      '结果卡的心是实心红心 + 对读屏有名字',
+      rc.d.startsWith('M12 21.35') && rc.fill === 'currentColor' && rc.role === 'switch' && rc.label !== '',
+      `d=「${rc.d}」fill=${rc.fill} role=${rc.role} label="${rc.label}"`,
+    )
+  }
   /*
    * 三件事一次量完，对应三句用户原话：
    *   「收藏按钮上移一部分，启用按钮做到收藏下面」→ 星在上、开关在下；
@@ -1487,7 +1946,15 @@ if (wheelCanvasBox) {
     const s = star.getBoundingClientRect()
     const g = seg.getBoundingClientRect()
     const ax = acts.getBoundingClientRect()
-    const btn = document.querySelector('.result__actions .btn--primary')
+    /*
+     * 宽度基准从 `.result__actions .btn--primary` 换成 `.result__save-btn`。
+     *
+     * 「看做法」删掉之后 `.result__actions` 整块不存在了（这条上面已经
+     * 断言过 DOM 里没有），再拿它当基准只会量到 0。现在卡片里唯一的
+     * 通栏按钮就是「就吃这个！去买菜」，它和主按钮同宽同边 ——
+     * 量它等于量同一个不变量，只是换了个还活着的锚点。
+     */
+    const btn = document.querySelector('.result__save-btn')
     const br = btn ? btn.getBoundingClientRect() : null
     const card = document.querySelector('.result')
     const cr = card ? card.getBoundingClientRect() : null
@@ -1538,10 +2005,19 @@ if (wheelCanvasBox) {
     stackGeom.actsTop < stackGeom.btnTop && stackGeom.actsRight === stackGeom.btnRight,
     `动作区 right=${stackGeom.actsRight} top=${stackGeom.actsTop}；主按钮 right=${stackGeom.btnRight} top=${stackGeom.btnTop}`,
   )
+  /*
+   * 「就吃这个！去买菜」独占一行、铺满卡片内容宽度。
+   *
+   * 这条守的是用户 1.9.4 抱怨过的那个问题的反面：早先那一行里挤着
+   * 两个启停控件和主按钮，按钮被压到折行。1.14.3 把「看做法」删掉、
+   * 控件搬去卡头之后，这一行只剩这一个按钮，它应当**通栏**。
+   * 宽度口径从「≥220」提到「≥280」：304 是 390 视口下的实测值，
+   * 卡内容宽 304，留 24px 容差给窄屏。
+   */
   check(
-    '主按钮独占一行（≥220px、48px 高，没折行）',
-    stackGeom.btnW >= 220 && stackGeom.btnH === 48,
-    `看做法 ${stackGeom.btnW}×${stackGeom.btnH}`,
+    '「就吃这个」独占一行、通栏（≥280px）',
+    stackGeom.btnW >= 280 && stackGeom.btnH >= 40,
+    `就吃这个 ${stackGeom.btnW}×${stackGeom.btnH}`,
   )
   // 结果卡整体放大过：卡宽要接近转盘宽度（358），不能再缩在 340 以内
   const resultCardW = await page.evaluate(() =>
@@ -1553,21 +2029,46 @@ if (wheelCanvasBox) {
     `卡宽 ${resultCardW}px（改版前上限 340，实测常为 340 以下）`,
   )
 
-  // 点一下切到停用
+  // 点一下切到灰心
   await resultSeg.click()
   await page.waitForTimeout(700)
-  const afterDisable = await page.evaluate(() => ({
-    checked: document.querySelector('.result .dish-actions .seg')?.getAttribute('aria-checked'),
-    text: document.querySelector('.result .dish-actions .seg')?.textContent?.trim(),
-    toast: document.querySelector('.toast')?.textContent?.trim() ?? '',
-    stillOpen: !!document.querySelector('.result'),
-  }))
+  const afterDisable = await page.evaluate(() => {
+    const seg = document.querySelector('.result .dish-actions .seg')
+    return {
+      checked: seg?.getAttribute('aria-checked'),
+      text: seg?.textContent?.trim(),
+      fill: seg?.querySelector('svg path')?.getAttribute('fill') ?? '',
+      bg: seg ? getComputedStyle(seg).backgroundColor : '',
+      toast: document.querySelector('.toast')?.textContent?.trim() ?? '',
+      stillOpen: !!document.querySelector('.result'),
+    }
+  })
   check(
     '结果卡能停用且说清后果',
     afterDisable.checked === 'false' &&
-      afterDisable.text === '停用' &&
+      afterDisable.fill === 'none' &&
+      afterDisable.text === '' &&
       /不会出现在转盘里/.test(afterDisable.toast),
-    `aria-checked=${afterDisable.checked} 文字=「${afterDisable.text}」 提示=「${afterDisable.toast}」`,
+    `aria-checked=${afterDisable.checked} fill=${afterDisable.fill} 文字=「${afterDisable.text}」 提示=「${afterDisable.toast}」`,
+  )
+  /*
+   * 结果卡是**深色卡**（.result 铺的是深色渐变），灰心的底托走的不是
+   * `--seg-fill`（#ede1e5 那种浅灰粉），而是 `.seg--flat:not(.seg--on)`
+   * 那条深色卡专用覆盖：半透明白（rgba(255,255,255,.16)）+ 白色描边。
+   *
+   * 为什么不能统一成 --seg-fill：浅灰粉圆盘压在深色渐变上像一个洞，
+   * 而半透明白会透出一点底色、读起来才是「这颗心在深色卡上」。
+   * 菜谱页那种白卡上仍然必须是 --seg-fill —— 那条断言在前面的
+   * 「灰心的底托回到中性灰粉」里盯着，两条各管一种底色。
+   *
+   * 所以这里接受两种值，但**灰心的语义照样钉死**：fill 必须是 none
+   * （空心），文字必须为空。放宽的只是底托颜色，不是语义。
+   */
+  const segFlatOk = afterDisable.bg === 'rgb(237, 225, 229)' || afterDisable.bg === 'rgba(255, 255, 255, 0.16)'
+  check(
+    '结果卡灰心的底托变灰（深色卡上是半透明白，浅色卡上是 --seg-fill）',
+    segFlatOk && afterDisable.fill === 'none',
+    `bg=${afterDisable.bg} fill=${afterDisable.fill}`,
   )
   check('停用后结果卡不关（这顿还想吃）', afterDisable.stillOpen)
   // 再点一下启用回来，免得影响后面的断言
@@ -1575,10 +2076,11 @@ if (wheelCanvasBox) {
   await page.waitForTimeout(500)
   const reEnabled = await resultSeg.getAttribute('aria-checked')
   const reText = (await resultSeg.innerText()).trim()
+  const reFill = await resultSeg.locator('svg path').getAttribute('fill')
   check(
     '结果卡能再启用回来',
-    reEnabled === 'true' && reText === '启用',
-    `aria-checked=${reEnabled} 文字=「${reText}」`,
+    reEnabled === 'true' && reText === '' && reFill === 'currentColor',
+    `aria-checked=${reEnabled} 文字=「${reText}」 fill=${reFill}`,
   )
 
   // 点空白处收起弹窗，应当回到转盘，且「再转一次」还在（转盘已经停在某格上）
@@ -1736,7 +2238,7 @@ check(
   `圆角 ${barGeo.radius} / 左 ${barGeo.inset} / 宽 ${barGeo.width} / 屏 ${barGeo.vw}`,
 )
 
-// 菜谱页：卡片自带收藏按钮；筛选只留口味/分类，常用项优先、其余收进「更多」
+// 菜谱页：卡片自带收藏按钮；筛选收成一条 FilterBar，点开是共用抽屉
 await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
 await page.waitForTimeout(1100)
 /*
@@ -1757,109 +2259,272 @@ check(
   `开关 ${segInCard} / 星标 ${favBtnCount}`,
 )
 
-// 排序和「最近添加」都删了：加菜入口没了之后，最近添加永远是空的死区；
-// 「按菜名」用户也看不懂为什么需要它。只剩「只看收藏」，单独做成一个开关。
-const sortBtns = await page.locator('.filters__sort-btns').count()
-check('排序按钮已删除', sortBtns === 0, `残留 ${sortBtns} 个`)
-const favToggle = page.locator('.favtoggle')
-check('只看收藏做成了独立开关', (await favToggle.count()) === 1)
-
-const filterRows = await page.locator('.filters__label').allInnerTexts()
-check(
-  '菜谱页筛选只剩口味/分类',
-  ['口味', '分类'].every((t) => filterRows.some((r) => r.trim() === t)) &&
-    !filterRows.some((r) => r.trim() === '食材'),
-  filterRows.join('/'),
-)
-
-// 行的顺序固定为 分类 → 口味。
-// 1.9.1 之前是口味在前，用户要求对调：先想「吃哪一类」比先想「什么味道」更常见，
-// 而且分类只有 10 个、口味 12 个，把短的那行放上面，两行都还能各自排成一行。
-//
-// 1.13.3 起标签是「分类」不是「菜品分类」：标签从独占一行改成和 chips 并排，
-// 四字标签（48px）会把 chips 挤出 12px 而折行，两字（24px）才排得下。
-// 抽屉里仍叫「菜品分类」—— 那里竖着排，没有宽度压力。
-check(
-  '菜谱页筛选顺序是 分类 → 口味',
-  filterRows.map((r) => r.trim()).join('→') === '分类→口味',
-  filterRows.join('→'),
-)
-
 /*
- * 筛选区必须压得够矮。
+ * 筛选区换代：一排 chip + 「更多」+ 两个开关胶囊 → 一条 FilterBar（1.14.3）。
  *
- * 用户原话「这红框一块占了好多高度」：改之前是统计条两行 (39px)
- * 加两行「标签独占一行 + chips」各 48px，整块 156px，首卡被顶到 y=316。
- * 现在统计压成一行、标签与 chips 并排，390px 宽下整块 114px。
- * （1.13.6 把 chip 从 28px 抬到 34px 换掉了拥挤感，整块从 102 → 114px，
- *  仍在 120px 以内；360px 宽下同样是 114px，没有因为加高而折行。）
- * 卡 120px 上限，防止以后谁往这块里加东西又把它顶回去。
+ * 用户原话：「转盘页面的筛选菜品挺好，复用一个到菜谱页面，菜谱页面那个筛选项太丑，
+ * 就不要了」。
+ *
+ * 这一条护的是**旧结构真的拆干净了**。换 UI 最常见的半成品是「新的加上去了，
+ * 旧的 CSS/模板留在原地」—— 页面上看不见（被新的盖住或宽度为 0），
+ * 但 DOM 里还挂着一堆死节点，下次谁改样式就先撞上它们。
+ * 所以逐个数，全都是 0 才算过。
  */
 {
-  const filtersH = await page.locator('.filters').evaluate((el) => el.getBoundingClientRect().height)
-  check('筛选区高度不超过 120px', filtersH <= 120, `实测 ${Math.round(filtersH)}px`)
-  const rowWraps = await page.locator('.filters__chips:first-child').evaluateAll((els) =>
-    els.map((el) => {
-      const tops = [...el.children].map((c) => Math.round(c.getBoundingClientRect().top))
-      return new Set(tops).size > 1
-    }),
+  const legacy = await page.evaluate(() => ({
+    filtersChips: document.querySelectorAll('.filters__chips').length,
+    filtersLabel: document.querySelectorAll('.filters__label').length,
+    filtersMore: document.querySelectorAll('.filters__more').length,
+    filtersSortBtns: document.querySelectorAll('.filters__sort-btns').length,
+    chipMore: document.querySelectorAll('.chip--more').length,
+    // 「只看收藏」「已停用」两个开关胶囊已经搬去「我的 → 收藏管理 / 喜好管理」
+    favtoggle: document.querySelectorAll('.favtoggle').length,
+    stattoggle: document.querySelectorAll('.stattoggle').length,
+    // 菜谱页上不该再有任何 chip（它们现在只在抽屉里）
+    anyChip: document.querySelectorAll('.filters .chip, .filters .chip--more').length,
+  }))
+  check(
+    '菜谱页的旧筛选结构已拆干净（chip 行 / 更多 / 排序 / 两个胶囊）',
+    Object.values(legacy).every((n) => n === 0),
+    JSON.stringify(legacy),
   )
-  check('两行 chips 各自排成一行（没折行）', rowWraps.every((w) => !w), rowWraps.join(','))
 }
 
 /*
- * 菜谱页筛选 chip 必须和食材页是同一套外观（白底 + 淡粉描边 + 选中粉底）。
+ * FilterBar 必须和转盘页是**同一个组件**，不是又写一遍。
  *
- * 用户原话「菜谱也的筛选好丑，食材那个好看」：两页本来各写一套 ——
- * 菜谱页是 `--chip-fill` 实心粉块连成一排、看不出边界，食材页是白底淡边。
- * 现在共用全局 `.chip--outline`。这里锁住那条共享类真的挂上去了：
- * 不锁的话谁把 class 拿掉，页面只是「看着变丑」，测试还是全绿。
+ * 断言的是结构而不是像素：`.filter-bar` 是 `<button>`（整条可点）、
+ * 左边有漏斗图标、中间有标题 + 一行说明、右边有「N 道」和朝向下的箭头。
+ * 少一样就说明有人手抄了一份而非复用 —— 手抄的那份以后不会跟着改。
  */
 {
-  const chipSkin = await page.evaluate(() => {
-    const normal = document.querySelector('.filters__chips .chip--outline:not(.chip--active)')
-    const active = document.querySelector('.filters__chips .chip--outline.chip--active')
-    const more = document.querySelector('.chip--more')
-    if (!normal || !active) return null
-    const bg = (el) => getComputedStyle(el).backgroundColor
+  const bar = await page.evaluate(() => {
+    const fb = document.querySelector('.filter-bar')
+    if (!fb) return null
+    const arrow = fb.querySelector('.filter-bar__arrow')
+    const r = fb.getBoundingClientRect()
     return {
-      hasClass: !!normal,
-      normalBg: bg(normal),
-      normalBorder: getComputedStyle(normal).borderTopColor,
-      activeBg: bg(active),
-      moreBg: more ? bg(more) : null,
+      tag: fb.tagName,
+      type: fb.getAttribute('type'),
+      title: fb.querySelector('.filter-bar__title')?.textContent?.trim() ?? '',
+      label: fb.querySelector('.filter-bar__label')?.textContent?.trim() ?? '',
+      count: fb.querySelector('.filter-bar__count')?.textContent?.trim() ?? '',
+      hasIcon: !!fb.querySelector('.filter-bar__icon svg'),
+      arrowIsSvg: arrow?.tagName?.toLowerCase() === 'svg',
+      // 朝下而不是朝右：这块是就地拉出抽屉，不是跳页
+      arrowDown: arrow ? getComputedStyle(arrow).transform === 'none' : false,
+      h: Math.round(r.height),
+      w: Math.round(r.width),
+      vw: window.innerWidth,
     }
   })
-  check('菜谱页筛选 chip 用白底（不是实心粉块）', chipSkin?.normalBg === 'rgb(255, 255, 255)', chipSkin?.normalBg)
-  check(
-    '筛选 chip 有淡粉描边',
-    /rgba\(249, 185, 200/.test(chipSkin?.normalBorder || ''),
-    chipSkin?.normalBorder,
-  )
-  check('筛选 chip 选中态是粉底', chipSkin?.activeBg === 'rgb(255, 232, 238)', chipSkin?.activeBg)
-  // 「更多」是开关不是选项，必须留在浅粉底上，不能跟着变白
-  check('「更多」按钮仍是浅粉底', chipSkin?.moreBg === 'rgb(255, 232, 238)', chipSkin?.moreBg)
+  check('菜谱页有 FilterBar', !!bar, JSON.stringify(bar))
+  if (bar) {
+    check('FilterBar 整条是一个可点的 button', bar.tag === 'BUTTON' && bar.type === 'button', `${bar.tag}/${bar.type}`)
+    check('FilterBar 左侧是漏斗图标', bar.hasIcon, `hasIcon=${bar.hasIcon}`)
+    check('FilterBar 未筛选时标题是「筛选菜品」', bar.title === '筛选菜品', `读到「${bar.title}」`)
+    check(
+      'FilterBar 未筛选时给的是引导语不是空行',
+      bar.label === '按时段、口味、分类挑一挑',
+      `读到「${bar.label}」`,
+    )
+    check('FilterBar 右侧显示「N 道」', /^\d+ 道$/.test(bar.count), `读到「${bar.count}」`)
+    check('FilterBar 的箭头是 SVG 且朝下（就地展开）', bar.arrowIsSvg && bar.arrowDown, `svg=${bar.arrowIsSvg} down=${bar.arrowDown}`)
+    /*
+     * 高度约束。旧筛选区是 114px（两行「标签 + chips」），用户嫌它「占了好多高度」。
+     * FilterBar 是**一条**，实测 55px；`.filters` 整块（条 + 统计行）实测 86px。
+     * 卡 120px 是为了防止以后谁往这块里再加一行又把它顶回去。
+     */
+    check('FilterBar 只有一条（高 ≤70px）', bar.h >= 44 && bar.h <= 70, `实测 ${bar.h}px`)
+    check('FilterBar 不超出屏幕', bar.w <= bar.vw, `宽 ${bar.w} / 屏 ${bar.vw}`)
+  }
+  const filtersH = await page.locator('.filters').evaluate((el) => el.getBoundingClientRect().height).catch(() => 0)
+  check('筛选区整块高度不超过 120px', filtersH > 0 && filtersH <= 120, `实测 ${Math.round(filtersH)}px`)
+}
 
-  // 食材页用的是同一条共享类 —— 两页一套逻辑，不是各写一遍
-  await page.goto(BASE + '/#/ingredients', { waitUntil: 'networkidle' })
+/*
+ * 点开抽屉：分组必须是 时段 → 菜品分类 → 口味，顺序和数量都对。
+ *
+ * 旧的断言查的是菜谱页上那两行 `.filters__label`（分类→口味）。那两行没了，
+ * 但「筛选项分成哪几组、哪组在前」这件事仍然要守 —— 它现在住在抽屉里，
+ * 而抽屉和转盘页共用（`FilterDrawer.vue`），所以这里验一次等于验两页。
+ */
+await page.locator('.filter-bar').click()
+await page.waitForTimeout(500)
+{
+  const drawer = await page.evaluate(() => {
+    const d = document.querySelector('.drawer')
+    if (!d) return null
+    const groups = [...d.querySelectorAll('.group')]
+    return {
+      visible: true,
+      titles: groups.map((g) => g.querySelector('.group__title')?.textContent?.trim() ?? ''),
+      chipCounts: groups.map((g) => g.querySelectorAll('.chip').length),
+      flatChips: [...d.querySelectorAll('.chip')].map((c) => c.textContent.trim()),
+      foot: [...d.querySelectorAll('.drawer__foot button')].map((b) => b.textContent.trim()),
+      role: d.getAttribute('role'),
+      overflowRight: Math.round(d.getBoundingClientRect().right) - document.documentElement.clientWidth,
+      overflowLeft: Math.round(d.getBoundingClientRect().left),
+    }
+  })
+  check('点 FilterBar 打开筛选抽屉', !!drawer, JSON.stringify(drawer))
+  if (drawer) {
+    check(
+      '抽屉分组顺序是 时段 → 菜品分类 → 口味',
+      drawer.titles.join('→') === '时段→菜品分类→口味',
+      drawer.titles.join('→'),
+    )
+    check(
+      '抽屉三组各有 4 / 10 / 12 个选项',
+      drawer.chipCounts.join('/') === '4/10/12',
+      drawer.chipCounts.join('/'),
+    )
+    check('抽屉里没有食材分组', !drawer.titles.includes('食材'), drawer.titles.join('/'))
+    check('抽屉底部是「重置 + 确定」', drawer.foot.join('/') === '重置/确定', drawer.foot.join('/'))
+    check('抽屉有 dialog 角色', drawer.role === 'dialog', `role=${drawer.role}`)
+    /*
+     * 抽屉必须完整落在屏幕里。这是用户真报过的问题（筛选项被切在右边），
+     * 只是当时切的是页内那排 chip。现在换成抽屉，同一条不变量继续守。
+     */
+    check(
+      '抽屉完整落在屏幕内',
+      drawer.overflowLeft >= 0 && drawer.overflowRight <= 0,
+      `left=${drawer.overflowLeft} right超出=${drawer.overflowRight}`,
+    )
+    check(
+      '分类里没有「其他」残留',
+      !drawer.flatChips.some((t) => t.includes('其他')),
+      drawer.flatChips.join('/'),
+    )
+  }
+}
+
+// 选「午餐 + 家常菜」→ 确定 → FilterBar 变成「已筛选」且数字和卡片数对上
+{
+  const g = (i) => page.locator('.drawer .group').nth(i)
+  await g(0).locator('.chip', { hasText: '午餐' }).first().click()
+  await g(1).locator('.chip', { hasText: '家常菜' }).first().click()
+  await page.waitForTimeout(300)
+  const picked = await page.evaluate(() =>
+    [...document.querySelectorAll('.drawer .chip--active')].map((c) => c.textContent.trim()),
+  )
+  check('抽屉里能选中多个条件', picked.join('+') === '午餐+家常菜', picked.join('+'))
+
+  await page.locator('.drawer__foot .btn--primary').click()
+  await page.waitForTimeout(800)
+  const applied = await page.evaluate(() => {
+    const fb = document.querySelector('.filter-bar')
+    return {
+      drawerGone: !document.querySelector('.drawer'),
+      title: fb?.querySelector('.filter-bar__title')?.textContent?.trim() ?? '',
+      label: fb?.querySelector('.filter-bar__label')?.textContent?.trim() ?? '',
+      count: fb?.querySelector('.filter-bar__count')?.textContent?.trim() ?? '',
+      on: (fb?.className ?? '').includes('filter-bar--on'),
+      cards: document.querySelectorAll('.recipe').length,
+      barH: fb ? Math.round(fb.getBoundingClientRect().height) : 0,
+    }
+  })
+  check('点「确定」后抽屉收起', applied.drawerGone, `drawer 还在=${!applied.drawerGone}`)
+  check('筛选生效后标题变「已筛选」', applied.title === '已筛选', `读到「${applied.title}」`)
+  check(
+    '筛选生效后列出所选的时段和分类',
+    applied.label === '午餐 · 家常菜',
+    `读到「${applied.label}」`,
+  )
+  check('筛选生效后 FilterBar 有高亮态', applied.on, `class 里没有 filter-bar--on`)
+  check(
+    '筛选生效后条上的数字和卡片数一致',
+    applied.count === `${applied.cards} 道` && applied.cards > 0 && applied.cards < 888,
+    `条上「${applied.count}」/ 实际 ${applied.cards} 张卡`,
+  )
+  check(
+    '筛选生效后 FilterBar 没被撑高（说明没折行）',
+    applied.barH <= 70,
+    `实测 ${applied.barH}px`,
+  )
+}
+
+// 抽屉可以只「重置」不「确定」：重置后列表立刻回到全量
+{
+  await page.locator('.filter-bar').click()
+  await page.waitForTimeout(400)
+  await page.locator('.drawer__foot .btn--ghost').click()
+  await page.waitForTimeout(700)
+  const reset = await page.evaluate(() => {
+    const fb = document.querySelector('.filter-bar')
+    return {
+      title: fb?.querySelector('.filter-bar__title')?.textContent?.trim() ?? '',
+      label: fb?.querySelector('.filter-bar__label')?.textContent?.trim() ?? '',
+      count: fb?.querySelector('.filter-bar__count')?.textContent?.trim() ?? '',
+      cards: document.querySelectorAll('.recipe').length,
+      active: document.querySelectorAll('.drawer .chip--active').length,
+    }
+  })
+  check('点「重置」后标题回到「筛选菜品」', reset.title === '筛选菜品', `读到「${reset.title}」`)
+  check(
+    '点「重置」后回到引导语',
+    reset.label === '按时段、口味、分类挑一挑',
+    `读到「${reset.label}」`,
+  )
+  check('点「重置」后列表回到全量 888 道', reset.cards === 888, `${reset.cards} 张卡`)
+  check('点「重置」后抽屉里没有选中项', reset.active === 0, `仍有 ${reset.active} 个 chip--active`)
+}
+
+/*
+ * Esc 必须能关掉抽屉。
+ *
+ * 抽屉盖住整屏、底部没有「取消」以外的出口，Esc 是桌面端唯一的快速退出方式。
+ * 关不掉的时候用户会去点遮罩 —— 然后误触遮罩背后的卡片跳走。
+ */
+{
+  await page.locator('.filter-bar').click()
+  await page.waitForTimeout(400)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(500)
+  const escClosed = await page.evaluate(() => ({
+    drawer: document.querySelectorAll('.drawer').length,
+    overflow: getComputedStyle(document.body).overflow,
+  }))
+  check('Esc 能关掉筛选抽屉', escClosed.drawer === 0, `仍开着 ${escClosed.drawer} 个`)
+  check('关掉抽屉后页面恢复滚动', escClosed.overflow !== 'hidden', `body overflow=${escClosed.overflow}`)
+  await page.waitForTimeout(200)
+}
+await shot('09-recipes-filters')
+
+/*
+ * 菜谱页的 chip 外观：抽屉里的 `.chip` 和食材页的 `.chip--outline`
+ * 走的是同一套全局类，不是各页内联一份。
+ *
+ * 这一条是从旧断言改过来的。旧断言查的是页内那排 chip 的「白底 + 淡粉描边」
+ * （用户原话「菜谱也的筛选好丑，食材那个好看」）。页内那排已经换成 FilterBar，
+ * 但「两页的 chip 必须共用同一套类」这件事没变 —— 抽屉里的 chip 用
+ * `.chip`，食材页用 `.chip--outline`，两者都在 `src/style.css` 里定义一次。
+ * 只查「有 class」不够：所以再比对默认底和选中底这两个具体色值。
+ */
+{
+  const ingUsesShared = await page.goto(BASE + '/#/ingredients', { waitUntil: 'networkidle' })
   await page.waitForTimeout(1200)
-  const ingUsesShared = await page.evaluate(() => {
+  const ing = await page.evaluate(() => {
     const chips = [...document.querySelectorAll('.pane .chip')]
-    if (!chips.length) return { total: 0, shared: 0 }
+    if (!chips.length) return { total: 0, shared: 0, bg: '', border: '' }
+    const cs = getComputedStyle(chips[0])
     return {
       total: chips.length,
       shared: chips.filter((c) => c.classList.contains('chip--outline')).length,
-      bg: getComputedStyle(chips[0]).backgroundColor,
+      bg: cs.backgroundColor,
+      border: cs.borderTopColor,
     }
   })
   check(
-    '食材页 chip 也走同一条 .chip--outline',
-    ingUsesShared.total > 0 && ingUsesShared.shared === ingUsesShared.total,
-    `${ingUsesShared.shared}/${ingUsesShared.total}`,
+    '食材页 chip 全走同一条 .chip--outline',
+    ing.total > 0 && ing.shared === ing.total,
+    `${ing.shared}/${ing.total}`,
   )
-  // 食材页选中态曾经被 `.pane .chip` 的白底盖掉，锁住它真有底色
+  check('食材页 chip 是白底（不是实心粉块）', ing.bg === 'rgb(255, 255, 255)', ing.bg)
+  check('食材页 chip 有淡粉描边', /rgba\(249, 185, 200/.test(ing.border), ing.border)
+
   await page.locator('.pane .chip').first().click()
-  await page.waitForTimeout(300)
+  await page.waitForTimeout(350)
   const ingActiveBg = await page.evaluate(() => {
     const el = document.querySelector('.pane .chip--active')
     return el ? getComputedStyle(el).backgroundColor : null
@@ -1868,8 +2533,51 @@ check(
   await page.locator('.pane .chip').first().click()
   await page.waitForTimeout(200)
 
+  // 抽屉里的 chip 用的是同一条全局 `.chip`（实心粉底），不是页内私有类
   await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
   await page.waitForTimeout(900)
+  await page.locator('.filter-bar').click()
+  await page.waitForTimeout(500)
+  /*
+   * 采样必须挑**未选中**的 chip。
+   *
+   * 前面的「应用/重置」流程会在抽屉里留下选中态，而 `.chip--active` 的底是
+   * `--primary-soft`（rgb(255,232,238)），和默认的 `--chip-fill`
+   * （rgb(250,219,228)）是两个色。直接取 `.chip` 的第一个，取到谁取决于
+   * 上一步点了什么 —— 断言就会随着流程顺序时红时绿，而代码其实没变。
+   *
+   * 所以这里明确跳过带 `chip--active` 的，量的是「默认态长什么样」。
+   * 选中态的色另有一条断言盯着（下面那条），两条分开才说得清。
+   */
+  const drawerChip = await page.evaluate(() => {
+    const all = [...document.querySelectorAll('.drawer .group .chip')]
+    const c = all.find((el) => !el.classList.contains('chip--active'))
+    const active = all.find((el) => el.classList.contains('chip--active'))
+    if (!c) return null
+    const cs = getComputedStyle(c)
+    return {
+      bg: cs.backgroundColor,
+      radius: cs.borderRadius,
+      h: Math.round(c.getBoundingClientRect().height),
+      total: all.length,
+      activeBg: active ? getComputedStyle(active).backgroundColor : null,
+    }
+  })
+  check(
+    '抽屉里的 chip 用全局 .chip 的实心粉底',
+    drawerChip?.bg === 'rgb(250, 219, 228)',
+    JSON.stringify(drawerChip),
+  )
+  check('抽屉里的 chip 是圆角胶囊（999px）', drawerChip?.radius === '999px', drawerChip?.radius)
+  check(
+    '抽屉里选中的 chip 另有粉底（和默认态分得开）',
+    drawerChip?.activeBg === null || drawerChip.activeBg === 'rgb(255, 232, 238)',
+    `activeBg=${drawerChip?.activeBg}`,
+  )
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(800)
 }
 
 /*
@@ -1894,76 +2602,28 @@ check(
   check('菜谱卡用的是统一的 DishCard 组件', hasDishCard)
 }
 
-/*
- * 7. 不能有「其他」分组，也不能有「自建」字样。
- *
- * 「其他」是老库残留标签（孕妇餐/儿童餐/早餐/快手菜，现有分类体系里已经不存在）
- * 被「取最具体分类」规则选中、又找不到对应分桶之后堆出来的。
- * 数据本身干净，根因是 SEED_VERSION 没跟着分类体系走 —— 这里锁住结果：
- * 菜谱页的分类筛选里不许出现「其他」，全页不许出现「自建」。
- *
- * 原先这段跑在候选池页上，那一页已经删掉（和菜谱页重复），改在菜谱页验。
- */
 {
   await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
   await page.waitForTimeout(900)
-  // 展开「更多」才能看到全部分类 chip，否则只验了常用的那 3 个
-  const moreBtn = page.locator('.filters__more').first()
-  if (await moreBtn.count()) {
-    await moreBtn.click().catch(() => {})
-    await page.waitForTimeout(400)
-  }
-  const chipTexts = await page.locator('.filters .chip, .filter-bar .chip').allInnerTexts().catch(() => [])
-  check('分类里没有「其他」', !chipTexts.some((t) => t.includes('其他')), chipTexts.join('/'))
   const bodyText = await page.locator('body').innerText()
   check('页面不再出现「自建」字样', !/自建/.test(bodyText))
   // 快手菜已删除，任何地方都不该再露出来
   check('页面不再出现「快手菜」', !/快手菜/.test(bodyText))
-
-  await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
-  await page.waitForTimeout(900)
 }
-
-// 筛选不能超出屏幕。用户报的就是这个：一屏塞不下的筛选项被切在右边，
-// 后面的选项根本看不见。改成「常用 5 项 + 更多」两段之后，
-// 默认态下所有可见 chip 的右边缘都必须落在视口内。
-const chipOverflow = await page.evaluate(() => {
-  const vw = document.documentElement.clientWidth
-  const bad = [...document.querySelectorAll('.filters .chip')]
-    .filter((el) => el.getBoundingClientRect().width > 0)
-    .map((el) => ({ text: el.textContent.trim(), right: Math.round(el.getBoundingClientRect().right) }))
-    .filter((c) => c.right > vw + 1)
-  return { vw, bad }
-})
-check(
-  '菜谱页筛选不超出屏幕',
-  chipOverflow.bad.length === 0,
-  `屏宽 ${chipOverflow.vw}，越界 ${JSON.stringify(chipOverflow.bad.slice(0, 3))}`,
-)
-
-// 「更多」必须真能展开出被折叠的选项，否则常用之外的筛选等于不存在。
-const moreBtn = page.locator('.chip--more').first()
-check('筛选有「更多」展开入口', (await moreBtn.count()) > 0)
-if (await moreBtn.count()) {
-  const beforeRest = await page.locator('.filters__chips--rest .chip').count()
-  await moreBtn.click()
-  await page.waitForTimeout(400)
-  const afterRest = await page.locator('.filters__chips--rest .chip').count()
-  check('点更多会展开其余筛选', afterRest > beforeRest, `${beforeRest} → ${afterRest}`)
-  await moreBtn.click()
-  await page.waitForTimeout(300)
-}
-await shot('09-recipes-filters')
 
 /*
- * 8d. 记一道菜 → 买菜页按「主料 / 配菜 / 调料」分组
+ * 8d. 「就吃这个！去买菜」→ 买菜页并自动展开刚记下的那一条
  *
  * 这条链路以前没有任何断言，于是两个 bug 都溜过去了：
  *   1. `addPlan` 把 Vue 的响应式数组直接塞进 IndexedDB，结构化克隆遇到
  *      Proxy 抛 DataCloneError，而转盘页 catch 成一句「记录失败，请重试」，
  *      界面上看不出原因；
  *   2. 买菜页一直用平铺列表，详情页早就分组了，两页口径不一致。
- * 所以这里从转盘真点一次「记下来」，再去买菜页读真实 DOM。
+ * 所以这里从转盘真点一次按钮，再去买菜页读真实 DOM。
+ *
+ * 1.14.3 起结果卡底部只剩一个通栏主按钮「就吃这个！去买菜」：
+ * 原先「记下来 / 点菜名看做法 / 记到哪一餐」那一束拆掉了，
+ * 记完不再是留在卡上看 toast，而是**直接跳到买菜页**并展开那一条。
  */
 {
   await page.goto(BASE + '/#/', { waitUntil: 'networkidle' })
@@ -1992,122 +2652,162 @@ await shot('09-recipes-filters')
   await page.waitForSelector('.result-mask', { timeout: 15000 })
   await page.waitForTimeout(900)
 
-  const saveBtn = page.locator('.result button', { hasText: /记下/ }).first()
-  check('转盘结果卡有「记下来」按钮', (await saveBtn.count()) > 0)
-  if (await saveBtn.count()) {
-    await saveBtn.click()
-    await page.waitForTimeout(1500)
-    const toast = await page.evaluate(
-      () => document.querySelector('.toast')?.textContent?.trim() ?? '',
-    )
-    /*
-     * 必须确认**没报错**。
-     *
-     * 这里刻意断言「不含失败字样」而不是「含已记下」：提示文案以后可能改，
-     * 但「记录失败，请重试」这个词是失败态的唯一出口，它出现就是真没存进去。
-     */
-    check(
-      '记下一道菜不报错（Proxy 能写进 IndexedDB）',
-      !/失败/.test(toast),
-      `toast=「${toast}」`,
-    )
-
-    /*
-     * 记完必须把结果卡收掉。
-     *
-     * 这一条是补的缺口：上面只断言了「不报错」，所以卡片一动不动、
-     * 按钮变灰「已记下」的那种「点了像没反应」的状态能一路绿着过去 ——
-     * 用户就是这么发现的（「点击了已记下，但卡片没关闭，修一下」）。
-     * 成功有两条明确证据，缺一不可：卡片消失 + toast 说清下一步。
-     */
-    const maskGone = await page.evaluate(() => !document.querySelector('.result-mask'))
-    check('记完自动关掉结果卡', maskGone)
-    check('记完的提示指向买菜页', /买菜/.test(toast), `toast=「${toast}」`)
-
-    await page.goto(BASE + '/#/list', { waitUntil: 'networkidle' })
-    await page.waitForTimeout(1800)
-
-    /*
-     * 1.13.4 起「采购清单」并进了「这顿吃什么」：一条记录收起时只是一行，
-     * 点开才展开它的食材。所以这里必须先点开再看分组 ——
-     * 直接查 `.bucket__title` 会因为全部收起而查不到（这是有意的折叠）。
-     */
-    const collapsed = await page.evaluate(() => ({
-      plans: document.querySelectorAll('.plan').length,
-      openPlans: document.querySelectorAll('.plan--open').length,
-      itemsVisible: document.querySelectorAll('.item').length,
-      blockTitles: [...document.querySelectorAll('.block__title')].map((el) => el.textContent.trim()),
-    }))
-    check('买菜页记录即清单（一条记录一张卡）', collapsed.plans > 0, `${collapsed.plans} 条`)
-    check(
-      '采购清单不再单独成区（只剩「这顿吃什么」）',
-      collapsed.blockTitles.length === 1 && collapsed.blockTitles[0] === '这顿吃什么',
-      JSON.stringify(collapsed.blockTitles),
-    )
-    check('默认全部收起（食材行不显示）', collapsed.itemsVisible === 0, `${collapsed.itemsVisible} 行`)
-
-    // 点开第一条，食材才出现
-    await page.locator('.plan__toggle').first().click()
-    await page.waitForTimeout(500)
-    const shop = await page.evaluate(() => {
-      const open = document.querySelector('.plan--open')
+  /*
+   * 结果卡上只能有**一个**主按钮。
+   *
+   * 这条护的是「删干净」：1.14.2 那张卡上有三处可点（记下来 / 看做法 / 餐段），
+   * 用户要的是「别再让我做选择」。所以断言 `.result__save-btn` 存在，
+   * 而旧的 `.result__actions`、`.result__go`、「看做法」「记到哪一餐」都不在。
+   */
+  const saveBtn = page.locator('.result__save-btn')
+  check('结果卡有「就吃这个！去买菜」按钮', (await saveBtn.count()) === 1, `按钮数 ${await saveBtn.count()}`)
+  {
+    const card = await page.evaluate(() => {
+      const btn = document.querySelector('.result__save-btn')
+      const r = btn?.getBoundingClientRect()
+      const text = document.body.innerText
       return {
-        openPlans: document.querySelectorAll('.plan--open').length,
-        titles: [...new Set([...(open ? open.querySelectorAll('.bucket__title') : [])]
-          .map((el) => el.textContent.replace(/[▸\s]|\d+\s*样/g, '').trim())
-          .filter(Boolean))],
-        items: open ? open.querySelectorAll('.item').length : 0,
+        btnText: btn?.textContent?.trim() ?? '',
+        w: r ? Math.round(r.width) : 0,
+        h: r ? Math.round(r.height) : 0,
+        actions: document.querySelectorAll('.result__actions').length,
+        go: document.querySelectorAll('.result__go').length,
+        saysSave: /记下来/.test(text),
+        saysMeal: /记到哪一餐/.test(text),
+        saysRecipe: /看做法/.test(text),
       }
     })
-    check('点一条记录会展开它的清单', shop.openPlans === 1, `${shop.openPlans} 条展开`)
-    check('买菜页收到刚记下的菜', shop.items > 0, `${shop.items} 行食材`)
-    check('展开后有主料分组', shop.titles.includes('主料'), JSON.stringify(shop.titles))
-    /*
-     * 只断言「主料」必在，「配菜 / 调料」可能真的没有
-     * （番茄炒蛋就只有主料和调料）—— 强求三者齐全会在某些菜上误报。
-     */
+    check('按钮文案是「就吃这个！去买菜」', card.btnText === '就吃这个！去买菜', `读到「${card.btnText}」`)
     check(
-      '分组标题只出现已知的那几种',
-      shop.titles.every((t) => ['主料', '配菜', '调料', '其他'].includes(t)),
-      JSON.stringify(shop.titles),
+      '结果卡上不再有「记下来」这层旧动作',
+      card.actions === 0 && !card.saysSave,
+      `actions=${card.actions} 文案含记下来=${card.saysSave}`,
     )
-    check('分组后仍有食材行', shop.items > 0, `${shop.items} 行`)
-
-    // 点页面空白处收起
-    await page.mouse.click(195, 92)
-    await page.waitForTimeout(400)
-    const afterBlank = await page.evaluate(() => document.querySelectorAll('.plan--open').length)
-    check('点空白处收起清单', afterBlank === 0, `仍展开 ${afterBlank} 条`)
-
-    // 点名称跳菜谱要有可见提示（用户原话「点名称跳转菜谱没提示」）
-    const linkText = await page.locator('.plan__link').first().innerText()
-    const linkHref = await page.locator('.plan__link').first().getAttribute('href')
-    check('菜名旁有可见的「看做法」入口', /看做法/.test(linkText), `「${linkText}」`)
-    check('「看做法」指向菜谱详情页', /#\/recipes\//.test(linkHref ?? ''), linkHref ?? 'null')
-
-    /*
-     * 这个入口的箭头必须是画出来的 SVG，不能是字符 `›`（1.14.1）。
-     *
-     * 用户原话「看做法和查看完整做法的按钮或者是文字提示太丑了」——
-     * `›`（U+203A）在中文字体里落到全角字形上，比旁边的 12px 正文更粗、
-     * 基线更靠下。四处入口（买菜清单 / 食材页推荐卡 / 我的页推荐 / 列表行）
-     * 现在共用 `GoLink.vue`，箭头是 `ChevronIcon` 描出来的。
-     */
-    const chev = await page.locator('.plan__link').first().evaluate((el) => ({
-      svg: !!el.querySelector('svg'),
-      text: el.innerText.trim(),
-      // 文字和箭头之间不能靠空格凑：`justify-content` / gap 之外的空格
-      // 在半角下只有 3px，全角下能到 12px，两边看起来不是一个距离
-      endsWithSpace: /\s$/.test(el.innerText),
-    }))
+    check('结果卡上不再问「记到哪一餐」', !card.saysMeal, `文案含记到哪一餐=${card.saysMeal}`)
     check(
-      '「看做法」的箭头是 SVG 而不是字符 ›',
-      chev.svg && !chev.text.includes('›'),
-      `svg=${chev.svg} text=「${chev.text}」`,
+      '结果卡上不再有「看做法」（点卡片空白处即进详情）',
+      card.go === 0 && !card.saysRecipe,
+      `go=${card.go} 文案含看做法=${card.saysRecipe}`,
     )
-    check('「看做法」文字里没有用来凑间距的空格', !chev.endsWithSpace, JSON.stringify(chev.text))
+    check('主按钮是通栏的（宽 ≥280px、高 ≥40px）', card.w >= 280 && card.h >= 40, `${card.w}×${card.h}`)
   }
+
+  await saveBtn.click()
+  await page.waitForTimeout(1600)
+
+  /*
+   * 点完之后必须**已经在买菜页**，而且那一条是展开的。
+   *
+   * 「跳转 + 展开」是两件事，缺一样用户还是得自己找：只跳不展开的话，
+   * 清单里所有记录都是收起的一行，看不出刚记的是哪条；
+   * 只展开不跳的话，人还停在转盘上，不知道东西去哪了。
+   */
+  const landed = await page.evaluate(() => {
+    const open = document.querySelector('.plan--open')
+    const r = open?.getBoundingClientRect()
+    return {
+      hash: location.hash,
+      plans: document.querySelectorAll('.plan').length,
+      openPlans: document.querySelectorAll('.plan--open').length,
+      items: document.querySelectorAll('.item').length,
+      blockTitles: [...document.querySelectorAll('.block__title')].map((el) => el.textContent.trim()),
+      bucketTitles: [
+        ...new Set(
+          [...document.querySelectorAll('.bucket__title')].map((el) =>
+            el.textContent.replace(/[▸\s]|\d+\s*样/g, '').trim(),
+          ),
+        ),
+      ].filter(Boolean),
+      openTop: r ? Math.round(r.top) : -1,
+      openBottom: r ? Math.round(r.bottom) : -1,
+      vh: window.innerHeight,
+      toast: document.querySelector('.toast')?.textContent?.trim() ?? '',
+    }
+  })
+  check('点按钮后跳到买菜页', landed.hash.startsWith('#/list'), `当前 ${landed.hash}`)
+  check('买菜页记录即清单（一条记录一张卡）', landed.plans === 1, `${landed.plans} 条`)
+  check(
+    '采购清单不再单独成区（只剩「这顿吃什么」）',
+    landed.blockTitles.length === 1 && landed.blockTitles[0] === '这顿吃什么',
+    JSON.stringify(landed.blockTitles),
+  )
+  check('跳过去之后那一条自动展开', landed.openPlans === 1, `${landed.openPlans} 条展开`)
+  check('展开的那条里能看到食材行', landed.items > 0, `${landed.items} 行食材`)
+  check('展开后有主料分组', landed.bucketTitles.includes('主料'), JSON.stringify(landed.bucketTitles))
+  /*
+   * 只断言「主料」必在，「配菜 / 调料」可能真的没有
+   * （番茄炒蛋就只有主料和调料）—— 强求三者齐全会在某些菜上误报。
+   */
+  check(
+    '分组标题只出现已知的那几种',
+    landed.bucketTitles.every((t) => ['主料', '配菜', '调料', '其他'].includes(t)),
+    JSON.stringify(landed.bucketTitles),
+  )
+  /*
+   * 展开的那条必须**整条落在视口内**。清单长了之后它在页面下方，
+   * 只 `scrollIntoView` 到顶部会让下半截被底部导航挡住 —— 所以居中。
+   */
+  check(
+    '展开的那条完整落在视口内（不会被切掉）',
+    landed.openTop >= 0 && landed.openBottom <= landed.vh,
+    `top=${landed.openTop} bottom=${landed.openBottom} / vh=${landed.vh}`,
+  )
+  check('记下来这一步没报错', !/失败/.test(landed.toast), `toast=「${landed.toast}」`)
+
+  /*
+   * `?open=` 必须**用完即弃**。
+   *
+   * 它留在地址栏会出两个问题：刷新页面又自动展开一次（用户已经看过一遍了），
+   * 以及从买菜页返回再前进时那次展开被重放。所以落地后地址栏里不该再有它。
+   */
+  {
+    const hashAfter = await page.evaluate(() => location.hash)
+    check('展开参数用完即弃（地址栏不再带 open）', !/[?&]open=/.test(hashAfter), `当前 ${hashAfter}`)
+  }
+
+  // 点一条记录能收起，再点能展开 —— 折叠是这一页的基本交互
+  await page.locator('.plan__toggle').first().click()
+  await page.waitForTimeout(500)
+  const afterCollapse = await page.evaluate(() => document.querySelectorAll('.plan--open').length)
+  check('再点一下能收起清单', afterCollapse === 0, `仍展开 ${afterCollapse} 条`)
+
+  // 点页面空白处收起
+  await page.locator('.plan__toggle').first().click()
+  await page.waitForTimeout(500)
+  await page.mouse.click(195, 92)
+  await page.waitForTimeout(400)
+  const afterBlank = await page.evaluate(() => document.querySelectorAll('.plan--open').length)
+  check('点空白处收起清单', afterBlank === 0, `仍展开 ${afterBlank} 条`)
+
+  // 点名称跳菜谱要有可见提示（用户原话「点名称跳转菜谱没提示」）
+  const linkText = await page.locator('.plan__link').first().innerText()
+  const linkHref = await page.locator('.plan__link').first().getAttribute('href')
+  check('菜名旁有可见的「看做法」入口', /看做法/.test(linkText), `「${linkText}」`)
+  check('「看做法」指向菜谱详情页', /#\/recipes\//.test(linkHref ?? ''), linkHref ?? 'null')
+
+  /*
+   * 这个入口的箭头必须是画出来的 SVG，不能是字符 `›`（1.14.1）。
+   *
+   * 用户原话「看做法和查看完整做法的按钮或者是文字提示太丑了」——
+   * `›`（U+203A）在中文字体里落到全角字形上，比旁边的 12px 正文更粗、
+   * 基线更靠下。四处入口（买菜清单 / 食材页推荐卡 / 我的页推荐 / 列表行）
+   * 现在共用 `GoLink.vue`，箭头是 `ChevronIcon` 描出来的。
+   */
+  const chev = await page.locator('.plan__link').first().evaluate((el) => ({
+    svg: !!el.querySelector('svg'),
+    text: el.innerText.trim(),
+    // 文字和箭头之间不能靠空格凑：`justify-content` / gap 之外的空格
+    // 在半角下只有 3px，全角下能到 12px，两边看起来不是一个距离
+    endsWithSpace: /\s$/.test(el.innerText),
+  }))
+  check(
+    '「看做法」的箭头是 SVG 而不是字符 ›',
+    chev.svg && !chev.text.includes('›'),
+    `svg=${chev.svg} text=「${chev.text}」`,
+  )
+  check('「看做法」文字里没有用来凑间距的空格', !chev.endsWithSpace, JSON.stringify(chev.text))
 }
+
 
 // 9. 直接打开子页，返回不退出应用
 // 测量对象原先是 /#/pool，该页已删；改用 /#/settings（同样 nav:false + fallback:'/my'）

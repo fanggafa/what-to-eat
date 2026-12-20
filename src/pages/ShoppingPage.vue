@@ -10,6 +10,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import ChevronIcon from '@/components/ChevronIcon.vue'
 import CloseIcon from '@/components/CloseIcon.vue'
 import GoLink from '@/components/GoLink.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 
 /**
  * 清单页：一份「这顿吃什么」，每条记录点开就是这道菜要买的料。
@@ -239,6 +240,145 @@ async function onResetPlan(planId: string): Promise<void> {
 function planHasDish(plan: { dishId: string }): boolean {
   return dishStore.dishes.some((d) => d.id === plan.dishId)
 }
+
+/**
+ * 批量管理（1.15.1，B3）。
+ *
+ * ## 为什么要有
+ *
+ * 一次采购回来，清单里常躺着五六条「全买齐了」的记录。之前只能一条一条点
+ * 右上角那颗 ✕ —— 删五条就是五次「找 ✕、点、等列表缩短」，
+ * 而且删到中间时行会往上跳，很容易点错下一条。
+ *
+ * 这不是新功能，是把**本来就有的删除**从「一次一条」补上「一次一批」。
+ *
+ * ## 为什么是「管理模式」而不是每行常驻勾选框
+ *
+ * 常驻勾选框会和这一页已有的两套交互抢同一个点击目标：整行是「展开清单」、
+ * 右边是「看做法 / 删除」。再加一个勾选框，一行里就有三个都能点的语义，
+ * 而用户在超市里是单手操作，误触代价是买错东西。
+ *
+ * 所以做成模式：平时行就是行的老样子；点「管理」之后，行才变成
+ * 「勾选 / 不勾选」，其余目标（看做法、✕）全部收起 ——
+ * **同一个时刻只有一个明确的点击语义**。
+ *
+ * ## 「选出已买完的」
+ *
+ * 这是批量删除真正的入口。手动一条条勾「全买齐了」的那几条，和逐条删除
+ * 一样费事。判据和行上那个 `doneCount/needCount` 完全同源
+ * （`needCount > 0 && doneCount === needCount`），不另算一遍 ——
+ * 否则会出现「进度显示 7/7、却没被选中」这种自相矛盾。
+ *
+ * `needCount === 0`（无需采购）**不算**买完：那道菜还没做，
+ * 只是不用买料。把它当完成品一起清掉，是把「没做」删成了「做过了」。
+ */
+const selecting = ref(false)
+const selected = ref<Set<string>>(new Set())
+
+/** 已买完的那些便签 id（`needCount > 0` 且勾满）。 */
+const boughtIds = computed(() =>
+  mealGroups.value.flatMap((g) =>
+    g.rows
+      .filter((r) => r.group.needCount > 0 && r.group.doneCount === r.group.needCount)
+      .map((r) => r.plan.id),
+  ),
+)
+
+const allSelected = computed(
+  () => listStore.planCount > 0 && selected.value.size === listStore.planCount,
+)
+
+function toggleSelecting(): void {
+  selecting.value = !selecting.value
+  selected.value = new Set()
+  /*
+   * 进管理模式时把展开的全收起来。
+   *
+   * 展开的记录会比收起时长好几倍，混在勾选列表里既难扫也很难点准；
+   * 而此刻用户要的是「哪几条」（按名字认），不是某条的配料。
+   */
+  if (selecting.value) openIds.value = new Set()
+}
+
+function toggleSelect(planId: string): void {
+  const next = new Set(selected.value)
+  if (next.has(planId)) next.delete(planId)
+  else next.add(planId)
+  selected.value = next
+}
+
+function toggleSelectAll(): void {
+  selected.value = allSelected.value
+    ? new Set()
+    : new Set(mealGroups.value.flatMap((g) => g.rows.map((r) => r.plan.id)))
+}
+
+function selectBought(): void {
+  /*
+   * 是和「已选」合并，不是覆盖。
+   *
+   * 用户可能已经手动勾了两条，再点这个按钮补上其余的 ——
+   * 覆盖会让刚勾的消失，看起来像按钮点了没反应（其实是把它取消了）。
+   */
+  const next = new Set(selected.value)
+  for (const id of boughtIds.value) next.add(id)
+  selected.value = next
+}
+
+/*
+ * 删除要走确认弹层，不用 `window.confirm`。
+ *
+ * 理由和 `ConfirmDialog` 里写的一样：装成 PWA 打开时系统会静默拦掉
+ * `confirm` 并返回 false，用户看到的就是「点了删除没反应」。
+ * 而这里一次删的是一批，砸掉的比单条更多，更不该假成功。
+ */
+const confirmOpen = ref(false)
+const confirmCount = ref(0)
+
+function removeSelected(): void {
+  if (!selected.value.size) return
+  confirmCount.value = selected.value.size
+  confirmOpen.value = true
+}
+
+async function doRemove(): Promise<void> {
+  const ids = [...selected.value]
+  confirmOpen.value = false
+  await listStore.removePlans(ids)
+  /*
+   * 清掉已经不存在的展开态。
+   *
+   * 不清也不会报错（模板查的是 `openIds.has`），但 `openIds` 会越攒越多
+   * 死 id；下一次刚好新增出同一个 id 的概率虽低，但那时它会莫名其妙是展开的。
+   */
+  if (openIds.value.size) {
+    const alive = new Set(listStore.plans.map((p) => p.id))
+    openIds.value = new Set([...openIds.value].filter((id) => alive.has(id)))
+  }
+  selected.value = new Set()
+  if (!listStore.planCount) selecting.value = false
+  ui.showToast(`已删除 ${ids.length} 条`)
+}
+
+/** 管理模式里点一行是勾选，平时点一行是展开 —— 语义只在一个地方分叉。 */
+function onRowClick(planId: string): void {
+  if (selecting.value) toggleSelect(planId)
+  else toggleOpen(planId)
+}
+
+/**
+ * 一行按钮的无障碍标签。
+ *
+ * 两种模式下这个按钮干的事不一样（展开 / 勾选），标签必须跟着说清楚 ——
+ * 屏幕阅读器读到的应该和眼睛看到的一致。写死一句「展开 xxx 的采购清单」
+ * 的话，进了管理模式它还在说「展开」，而点下去是勾选。
+ */
+function rowLabel(row: { plan: { id: string; name: string } }): string {
+  if (selecting.value) {
+    return `${selected.value.has(row.plan.id) ? '取消选择' : '选择'} ${row.plan.name}`
+  }
+  return `${openIds.value.has(row.plan.id) ? '收起' : '展开'} ${row.plan.name} 的采购清单`
+}
 </script>
 
 <template>
@@ -251,17 +391,38 @@ function planHasDish(plan: { dishId: string }): boolean {
     <section class="block">
       <div class="block__head">
         <h2 class="block__title">这顿吃什么</h2>
-        <!--
-          汇总只说「还剩 N 样要买」。
-          不显示「已完成 3/8」这种比例：调料默认就勾上了，分母里混着调料的话
-          这个比例永远好看得没意义，而用户真正要知道的就是「还要买几样」。
-        -->
-        <span class="block__count" :class="{ 'block__count--done': !listStore.remaining }">
-          <template v-if="hasPlans">
-            {{ listStore.remaining ? `还差 ${listStore.remaining} 样` : '全买齐了' }}
-          </template>
-          <template v-else>{{ listStore.planCount }} 道</template>
-        </span>
+        <div class="block__tools">
+          <!--
+            汇总只说「还剩 N 样要买」。
+            不显示「已完成 3/8」这种比例：调料默认就勾上了，分母里混着调料的话
+            这个比例永远好看得没意义，而用户真正要知道的就是「还要买几样」。
+          -->
+          <span
+            v-if="!selecting"
+            class="block__count"
+            :class="{ 'block__count--done': !listStore.remaining }"
+          >
+            <template v-if="hasPlans">
+              {{ listStore.remaining ? `还差 ${listStore.remaining} 样` : '全买齐了' }}
+            </template>
+            <template v-else>{{ listStore.planCount }} 道</template>
+          </span>
+
+          <!--
+            「管理」是这一区唯一的新入口（1.15.1）。
+
+            放在这里而不是每行加勾选框：一行里已经有两个点击目标
+            （整行展开、右边看做法 / 删除），再加第三个就三个都能点，
+            而用户在超市里是单手操作。改成模式之后，同一时刻只有一个语义。
+          -->
+          <button
+            v-if="hasPlans"
+            type="button"
+            class="block__manage"
+            :aria-pressed="selecting"
+            @click="toggleSelecting"
+          >{{ selecting ? '完成' : '管理' }}</button>
+        </div>
       </div>
 
       <EmptyState v-if="!hasPlans" card>
@@ -269,118 +430,181 @@ function planHasDish(plan: { dishId: string }): boolean {
         点结果卡上的「就吃这个！去买菜」，或者去<a class="empty__link" href="#/recipes">菜谱</a>里挑。
       </EmptyState>
 
-      <!--
-        点行展开它的清单，点页面空白收起（监听在 window 上，见 onDocumentClick）。
-      -->
-      <div v-else class="meals">
-        <div v-for="group in mealGroups" :key="group.meal" class="meal">
-          <h3 class="meal__title">
-            <span class="meal__name">{{ MEAL_LABELS[group.meal] }}</span>
-            <span class="meal__count">{{ group.rows.length }}</span>
-          </h3>
+      <template v-else>
+        <!--
+          批量条（1.15.1）。
 
-          <ul class="plans">
-            <li
-              v-for="row in group.rows"
-              :key="row.plan.id"
-              class="plan card"
-              :class="{ 'plan--open': openIds.has(row.plan.id) }"
-              :data-plan-id="row.plan.id"
-            >
-              <div class="plan__head">
-                <button
-                  type="button"
-                  class="plan__toggle"
-                  :aria-expanded="openIds.has(row.plan.id)"
-                  :aria-label="`${openIds.has(row.plan.id) ? '收起' : '展开'} ${row.plan.name} 的采购清单`"
-                  @click="toggleOpen(row.plan.id)"
-                >
-                  <span class="plan__name" :class="{ 'plan__name--stale': !planHasDish(row.plan) }">
-                    {{ row.plan.name }}
-                  </span>
-                  <!--
-                    进度贴在名字旁边：收起时这就是唯一的「这道菜买完没」的线索。
-                    分母是「要买的项数」，不含默认勾上的盐 / 油 / 生抽。
-                  -->
-                  <span v-if="row.group.needCount" class="plan__progress">
-                    {{ row.group.doneCount }}/{{ row.group.needCount }}
-                  </span>
-                  <span v-else class="plan__progress plan__progress--none">无需采购</span>
-                  <ChevronIcon class="plan__arrow" :open="openIds.has(row.plan.id)" />
-                </button>
-
-                <!--
-                  菜名和「看做法」是两个独立目标，所以不能把整行做成链接。
-                  用户原话「点名称跳转菜谱没提示，优化下」—— 加了这个可见文字，
-                  不用猜哪里能点。
-                -->
-                <GoLink
-                  v-if="planHasDish(row.plan)"
-                  :to="`/recipes/${row.plan.id}`"
-                  :label="`看 ${row.plan.name} 的做法`"
-                  class="plan__link"
-                >看做法</GoLink>
-
-                <button
-                  type="button"
-                  class="plan__del"
-                  :aria-label="`删除 ${row.plan.name}`"
-                  @click="onRemovePlan(row.plan.id, row.plan.name)"
-                >
-                  <CloseIcon :size="12" :weight="2.2" />
-                </button>
-              </div>
-
-              <!-- 展开的清单 -->
-              <div v-if="openIds.has(row.plan.id)" class="plan__body">
-                <p v-if="!row.group.needCount" class="plan__none">
-                  这道菜的食材都是常备调料，不用专门买
-                </p>
-
-                <template v-else>
-                  <div v-for="bucket in bucketRows(row.group)" :key="bucket.key" class="bucket">
-                    <div class="bucket__head">
-                      <span class="bucket__title">{{ bucket.label }}</span>
-                      <span v-if="!bucket.need.length" class="bucket__done">齐了</span>
-                      <span v-else class="bucket__num">还差 {{ bucket.need.length }} 样</span>
-                    </div>
-                    <ul class="items">
-                      <li
-                        v-for="item in bucket.items"
-                        :key="item.name"
-                        class="item"
-                        :class="{ 'item--checked': item.checked }"
-                        role="checkbox"
-                        :aria-checked="item.checked"
-                        tabindex="0"
-                        @click="onToggleItem(row.group, item)"
-                        @keydown.space.prevent="onToggleItem(row.group, item)"
-                        @keydown.enter.prevent="onToggleItem(row.group, item)"
-                      >
-                        <span class="item__box" aria-hidden="true">
-                          <span v-if="item.checked" class="item__tick">✓</span>
-                        </span>
-                        <span class="item__name">{{ item.name }}</span>
-                        <span v-if="item.amount" class="item__amount">{{ item.amount }}</span>
-                      </li>
-                    </ul>
-                  </div>
-
-                  <div class="plan__foot">
-                    <button
-                      type="button"
-                      class="plan__reset"
-                      :aria-label="`重置 ${row.plan.name} 的勾选`"
-                      @click="onResetPlan(row.plan.id)"
-                    >重置勾选</button>
-                  </div>
-                </template>
-              </div>
-            </li>
-          </ul>
+          「选出已买完的」是这里真正的入口 —— 手动一条条勾那几条进度满的，
+          和逐条点删除一样费事。判据和行上的 `doneCount/needCount` 同源，
+          不另算一遍，否则会出现「显示 7/7 却没被选中」。
+        -->
+        <div v-if="selecting" class="bulk">
+          <button type="button" class="bulk__btn" @click="toggleSelectAll">
+            {{ allSelected ? '全不选' : '全选' }}
+          </button>
+          <button
+            type="button"
+            class="bulk__btn"
+            :disabled="!boughtIds.length"
+            @click="selectBought"
+          >选出已买完的</button>
+          <span class="bulk__count">{{ selected.size ? `已选 ${selected.size} 条` : '还没选' }}</span>
+          <button
+            type="button"
+            class="bulk__del"
+            :disabled="!selected.size"
+            @click="removeSelected"
+          >删除{{ selected.size ? ` ${selected.size}` : '' }}</button>
         </div>
-      </div>
+
+        <!--
+          点行展开它的清单，点页面空白收起（监听在 window 上，见 onDocumentClick）。
+        -->
+        <div class="meals">
+          <div v-for="group in mealGroups" :key="group.meal" class="meal">
+            <h3 class="meal__title">
+              <span class="meal__name">{{ MEAL_LABELS[group.meal] }}</span>
+              <span class="meal__count">{{ group.rows.length }}</span>
+            </h3>
+
+            <ul class="plans">
+              <li
+                v-for="row in group.rows"
+                :key="row.plan.id"
+                class="plan card"
+                :class="{
+                  'plan--open': !selecting && openIds.has(row.plan.id),
+                  'plan--sel': selecting && selected.has(row.plan.id),
+                }"
+                :data-plan-id="row.plan.id"
+              >
+                <div class="plan__head">
+                  <button
+                    type="button"
+                    class="plan__toggle"
+                    :aria-expanded="!selecting && openIds.has(row.plan.id)"
+                    :aria-label="rowLabel(row)"
+                    @click="onRowClick(row.plan.id)"
+                  >
+                    <!-- 勾选框只在管理模式出现，和食材行共用同一套 `.box` -->
+                    <span
+                      v-if="selecting"
+                      class="box"
+                      :class="{ 'box--on': selected.has(row.plan.id) }"
+                      aria-hidden="true"
+                    >
+                      <span v-if="selected.has(row.plan.id)" class="box__tick">✓</span>
+                    </span>
+
+                    <span class="plan__name" :class="{ 'plan__name--stale': !planHasDish(row.plan) }">
+                      {{ row.plan.name }}
+                    </span>
+                    <!--
+                      进度贴在名字旁边：收起时这就是唯一的「这道菜买完没」的线索。
+                      分母是「要买的项数」，不含默认勾上的盐 / 油 / 生抽。
+                    -->
+                    <span v-if="row.group.needCount" class="plan__progress">
+                      {{ row.group.doneCount }}/{{ row.group.needCount }}
+                    </span>
+                    <span v-else class="plan__progress plan__progress--none">无需采购</span>
+                    <ChevronIcon v-if="!selecting" class="plan__arrow" :open="openIds.has(row.plan.id)" />
+                  </button>
+
+                  <!--
+                    菜名和「看做法」是两个独立目标，所以不能把整行做成链接。
+                    用户原话「点名称跳转菜谱没提示，优化下」—— 加了这个可见文字，
+                    不用猜哪里能点。
+
+                    管理模式里收起：此刻点它是「去别处」，而用户正在选要删的，
+                    跳走等于把选了一半的状态留在背后。
+                  -->
+                  <GoLink
+                    v-if="planHasDish(row.plan) && !selecting"
+                    :to="`/recipes/${row.plan.dishId}`"
+                    :label="`看 ${row.plan.name} 的做法`"
+                    class="plan__link"
+                  >看做法</GoLink>
+
+                  <button
+                    v-if="!selecting"
+                    type="button"
+                    class="plan__del"
+                    :aria-label="`删除 ${row.plan.name}`"
+                    @click="onRemovePlan(row.plan.id, row.plan.name)"
+                  >
+                    <CloseIcon :size="12" :weight="2.2" />
+                  </button>
+                </div>
+
+                <!-- 展开的清单 -->
+                <div v-if="!selecting && openIds.has(row.plan.id)" class="plan__body">
+                  <p v-if="!row.group.needCount" class="plan__none">
+                    这道菜的食材都是常备调料，不用专门买
+                  </p>
+
+                  <template v-else>
+                    <div v-for="bucket in bucketRows(row.group)" :key="bucket.key" class="bucket">
+                      <div class="bucket__head">
+                        <span class="bucket__title">{{ bucket.label }}</span>
+                        <span v-if="!bucket.need.length" class="bucket__done">齐了</span>
+                        <span v-else class="bucket__num">还差 {{ bucket.need.length }} 样</span>
+                      </div>
+                      <ul class="items">
+                        <li
+                          v-for="item in bucket.items"
+                          :key="item.name"
+                          class="item"
+                          :class="{ 'item--checked': item.checked }"
+                          role="checkbox"
+                          :aria-checked="item.checked"
+                          tabindex="0"
+                          @click="onToggleItem(row.group, item)"
+                          @keydown.space.prevent="onToggleItem(row.group, item)"
+                          @keydown.enter.prevent="onToggleItem(row.group, item)"
+                        >
+                          <span class="box" :class="{ 'box--on': item.checked }" aria-hidden="true">
+                            <span v-if="item.checked" class="box__tick">✓</span>
+                          </span>
+                          <span class="item__name">{{ item.name }}</span>
+                          <span v-if="item.amount" class="item__amount">{{ item.amount }}</span>
+                        </li>
+                      </ul>
+                    </div>
+
+                    <div class="plan__foot">
+                      <button
+                        type="button"
+                        class="plan__reset"
+                        :aria-label="`重置 ${row.plan.name} 的勾选`"
+                        @click="onResetPlan(row.plan.id)"
+                      >重置勾选</button>
+                    </div>
+                  </template>
+                </div>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </template>
     </section>
+
+    <!--
+      批量删除的确认层（1.15.1）。
+
+      不用 `window.confirm`：装成 PWA 打开时系统会静默拦掉它并返回 false，
+      用户看到的就是「点了删除没反应」。一次删一批砸掉的比单条更多，
+      更不该假成功。
+    -->
+    <ConfirmDialog
+      :open="confirmOpen"
+      title="删除这些记录？"
+      :message="`将删除 ${confirmCount} 条记录，它们的勾选进度会一起清掉。`"
+      confirm-text="删除"
+      danger
+      @confirm="doRemove"
+      @cancel="confirmOpen = false"
+    />
+
   </div>
 </template>
 
@@ -419,6 +643,109 @@ function planHasDish(plan: { dishId: string }): boolean {
 .block__count--done {
   color: #276341;
   font-weight: 600;
+}
+
+/*
+ * 标题行右侧：汇总数字 + 「管理」。
+ *
+ * 用 `align-items: baseline` 让 12px 的汇总和 12px 的「管理」压在**同一条基线**上 ——
+ * 早先这一行只有孤零零一个数字，右边界没人管；加了一颗按钮之后，
+ * 如果按居中排，数字的基线会比按钮偏上半个像素，在大字重下看得出来。
+ */
+.block__tools {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/*
+ * 「管理 / 完成」。
+ *
+ * 做成**文字按钮**而不是胶囊：它是这一区的次要入口，正常状态用户根本
+ * 不该注意到它（他关心的是买什么）。做成胶囊就等于和「看做法」那类
+ * 动作抢注意力，而这颗按钮唯一的作用是「批量删」，把它做显眼是反的。
+ *
+ * 点击区靠上下 4px 内边距撑到 24px 左右，比 12px 字高一倍，
+ * 单手在超市里点得到；又不至于把标题行撑高。
+ */
+.block__manage {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  padding: 4px 2px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.block__manage:active {
+  background: var(--primary-soft);
+}
+
+/* 管理模式下的这一行：勾选框要占掉名字左边的位置，所以左内边距收到 8px */
+.bulk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  background: var(--fill);
+  border-radius: 12px;
+}
+
+/*
+ * 批量条里的三个小按钮。
+ *
+ * 底色统一 `--card`（白）而不是 `--chip-fill`（粉）：这一条本身已经是
+ * `--fill` 粉底，白按钮压在上面才有「可按」的边缘；再叠一层粉会和底色糊成一条。
+ */
+.bulk__btn {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--card);
+  padding: 6px 10px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease;
+}
+
+.bulk__btn:disabled {
+  opacity: 0.45;
+}
+
+.bulk__count {
+  font-size: 11px;
+  color: var(--muted);
+  flex: 1;
+  min-width: 0;
+  /*
+   * 靠右排：左边是「选什么」，右边是「删几个」。
+   * 这个数字是删除按钮的注释，必须挨着它，而不是跟在两个选择按钮后面。
+   */
+  text-align: right;
+}
+
+/*
+ * 「删除 N」。
+ *
+ * 用 `--danger` 实底而不是浅底：这是批量删除，是这一页唯一不可撤销的动作，
+ * 该有点分量。和 `.btn--danger` 同一支色，但尺寸更小 —— 它长在一条
+ * 36px 高的批量条里，套 44px 的通用按钮会把条撑高一倍。
+ */
+.bulk__del {
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--danger);
+  padding: 6px 12px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease;
+}
+
+.bulk__del:disabled {
+  opacity: 0.35;
 }
 
 .load-error {
@@ -510,6 +837,17 @@ function planHasDish(plan: { dishId: string }): boolean {
   flex-direction: column;
   padding: 0;
   overflow: hidden;
+}
+
+/*
+ * 选中行加一圈主题色描边。
+ *
+ * 只靠勾选框变色不够：用户扫的是**名字**（他在找「哪几条是那天的」），
+ * 而勾选框在名字左边 18px，余光扫不到。整行描边之后「选中了这一条」
+ * 在视线落点上就能确认。
+ */
+.plan--sel {
+  box-shadow: 0 0 0 1.5px var(--primary) inset;
 }
 
 .plan__head {
@@ -679,7 +1017,15 @@ function planHasDish(plan: { dishId: string }): boolean {
   border-bottom: none;
 }
 
-.item__box {
+/*
+ * 勾选框（1.15.1 起叫 `.box`，不叫 `.item__box`）。
+ *
+ * 改名的原因：这个方框现在有**两个**用处 —— 食材行的「买到了没」，
+ * 和管理模式下的「这条要不要删」。同一个只手大小的控件、同一种视觉，
+ * 却在两个上下文中出现，那就该是同一个类，而不是各写一份 18px 的方框。
+ * 早先它叫 `.item__box`，是「食材行专属」的名字，用在记录行上会读着别扭。
+ */
+.box {
   flex-shrink: 0;
   width: 18px;
   height: 18px;
@@ -692,11 +1038,17 @@ function planHasDish(plan: { dishId: string }): boolean {
   transition: background 0.15s, border-color 0.15s;
 }
 
-.item__tick {
+.box__tick {
   font-size: 11px;
   line-height: 1;
   color: #fff;
   font-weight: 700;
+}
+
+/* 选中 / 已勾：填绿。绿的语义是「这条已经处理掉了」，两处一致。 */
+.box--on {
+  background: #7fa88c;
+  border-color: #7fa88c;
 }
 
 .item__name {
@@ -716,12 +1068,7 @@ function planHasDish(plan: { dishId: string }): boolean {
   white-space: nowrap;
 }
 
-/* 已勾选：框填满 + 打勾、名字划线变灰、用量更淡 */
-.item--checked .item__box {
-  background: #7fa88c;
-  border-color: #7fa88c;
-}
-
+/* 已勾选：名字划线变灰、用量更淡（框填满由 .box--on 负责） */
 .item--checked .item__name {
   color: var(--muted);
   font-weight: 400;

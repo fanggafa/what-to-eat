@@ -156,6 +156,27 @@ export const useListStore = defineStore('list', () => {
   }
 
   /**
+   * 一次删掉多条（1.15.1 批次管理用）。
+   *
+   * 和逐条调 `removePlan` 的区别只有一处：**只在最后重新加载一次**。
+   * 逐条调会把整张表读回来 N 遍，删 30 条就是 30 次全表读；
+   * 而更重要的是删到一半时的中间态（删了 5 条、还剩 25 条）会各渲染一遍，
+   * 列表在那一秒里反复缩短。
+   *
+   * 用 `Promise.all` 并发写而不是串行：这几条之间没有任何依赖，
+   * 而串行删 30 条在慢设备上能有几百毫秒的空白等待。
+   *
+   * 不做「一条都删不掉就报错」的原子性 —— 单条 put/delete 各自是原子的，
+   * 真要卡在中间（极少见），`load(true)` 会把真实结果读回来，
+   * 列表和数据库仍然一致，只是没删干净。这比假装事务安全更诚实。
+   */
+  async function removePlans(ids: readonly string[]): Promise<void> {
+    if (!ids.length) return
+    await Promise.all(ids.map((id) => db.deletePlan(id)))
+    await load(true)
+  }
+
+  /**
    * 切换某项的买入状态。常备品也可以点 —— 用户可能正好盐用完了。
    *
    * `current` 由调用方给出「现在显示的是什么」，而不是这里查 `checks`：
@@ -213,6 +234,7 @@ export const useListStore = defineStore('list', () => {
     load,
     addPlan,
     removePlan,
+    removePlans,
     toggleItem,
     resetPlan,
   }

@@ -2745,14 +2745,19 @@ check(
     check('FilterBar 的箭头是 SVG 且朝下（就地展开）', bar.arrowIsSvg && bar.arrowDown, `svg=${bar.arrowIsSvg} down=${bar.arrowDown}`)
     /*
      * 高度约束。旧筛选区是 114px（两行「标签 + chips」），用户嫌它「占了好多高度」。
-     * FilterBar 是**一条**，实测 55px；`.filters` 整块（条 + 统计行）实测 86px。
-     * 卡 120px 是为了防止以后谁往这块里再加一行又把它顶回去。
+     * 现在这块是 `BrowseToolbar`（1.15.1，搜索框 + 筛选条），
+     * 菜谱页实测 86px 左右。卡 120px 是为了防止以后谁往这块里再加一行又把它顶回去。
      */
     check('FilterBar 只有一条（高 ≤70px）', bar.h >= 44 && bar.h <= 70, `实测 ${bar.h}px`)
     check('FilterBar 不超出屏幕', bar.w <= bar.vw, `宽 ${bar.w} / 屏 ${bar.vw}`)
   }
-  const filtersH = await page.locator('.filters').evaluate((el) => el.getBoundingClientRect().height).catch(() => 0)
-  check('筛选区整块高度不超过 120px', filtersH > 0 && filtersH <= 120, `实测 ${Math.round(filtersH)}px`)
+  /*
+   * 1.15.1：这一块的类名从 `.filters` 改成 `.browse`（收进 `BrowseToolbar`，
+   * 菜谱 / 收藏 / 喜好三页共用）。断言本身没变 —— 要守住的还是
+   * 「搜索 + 筛选这一整块别长回三行」。
+   */
+  const filtersH = await page.locator('.browse').evaluate((el) => el.getBoundingClientRect().height).catch(() => 0)
+  check('搜索+筛选整块高度不超过 120px', filtersH > 0 && filtersH <= 120, `实测 ${Math.round(filtersH)}px`)
 }
 
 /*
@@ -3219,6 +3224,286 @@ await shot('09-recipes-filters')
     `svg=${chev.svg} text=「${chev.text}」`,
   )
   check('「看做法」文字里没有用来凑间距的空格', !chev.endsWithSpace, JSON.stringify(chev.text))
+}
+
+/*
+ * ── 1.15.1：三个页面共用一套搜索筛选 + 买菜页批量管理 ──────────────────
+ *
+ * B1 的目标不是「给两页各加一个搜索框」，而是**这两页和菜谱页用的是同一套**：
+ * 同一个 `useBrowseFilters`、同一个 `BrowseToolbar`、同一个 `FilterDrawer`。
+ * 所以断言分成两层：
+ *   ① 三页都有同一套结构（搜索框 + 筛选条）；
+ *   ② 三页的结构**逐项相同** —— 这一条才防「先抽了组件，后来又手抄一段」。
+ */
+{
+  /*
+   * 收藏管理页要有搜索。
+   *
+   * 这一页 1.14.3 时的注释写着「收藏最多几十道，不需要搜索」——
+   * 那是猜的。同一份数据在喜好管理页是 888 道，收藏量直接取决于用户
+   * 点过多少次星星，没有理由假设它只有几十道。而更根本的问题是：
+   * 全站别处都能搜，唯独「我自己的收藏」搜不了。
+   */
+  await page.goto(BASE + '/#/favorites', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(800)
+
+  const favShape = await page.evaluate(() => {
+    const box = document.querySelector('.browse')
+    return {
+      hasToolbar: !!box,
+      hasSearch: !!box?.querySelector('.search__input'),
+      hasFilterBar: !!box?.querySelector('.filter-bar'),
+      searchAboveBar:
+        !!box?.querySelector('.search') &&
+        !!box?.querySelector('.filter-bar') &&
+        // 搜索在筛选条**上面**：搜索是高频动作，先够得着才算合理
+        box.querySelector('.search').getBoundingClientRect().top <
+          box.querySelector('.filter-bar').getBoundingClientRect().top,
+    }
+  })
+  check('收藏管理页有搜索框和筛选条', favShape.hasToolbar && favShape.hasSearch && favShape.hasFilterBar, JSON.stringify(favShape))
+  check('收藏管理页搜索在筛选条上面', favShape.searchAboveBar, JSON.stringify(favShape))
+
+  // 在收藏页搜一个必然搜不到的词 → 必须给「换个词」的空态，不是「还没有收藏」
+  const favCards = await page.locator('.recipe').count()
+  let favEmptyText = ''
+  if (favCards > 0) {
+    await page.locator('.search__input').fill('zzzz不存在')
+    await page.waitForTimeout(700)
+    favEmptyText = await page.evaluate(() => document.body.innerText)
+    check(
+      '收藏页搜不到时说「换个词」而不是「还没有收藏」',
+      /换个词|没有符合/.test(favEmptyText) && !/还没有收藏的菜/.test(favEmptyText),
+      favEmptyText.match(/[^\n]*(换个词|还没有收藏)[^\n]*/)?.[0] ?? '',
+    )
+  } else {
+    check('收藏页搜不到时说「换个词」而不是「还没有收藏」', true, '（没有收藏，跳过）')
+  }
+
+  /*
+   * 喜好管理页同样要有，并且**结构逐项相同**。
+   *
+   * 比对结构而不是样式：样式相同可以靠复制粘贴达成，
+   * 结构相同才说明真的走的是同一个组件。
+   */
+  await page.goto(BASE + '/#/taste', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(800)
+  const tasteShape = await page.evaluate(() => {
+    const box = document.querySelector('.browse')
+    return {
+      hasToolbar: !!box,
+      hasSearch: !!box?.querySelector('.search__input'),
+      hasFilterBar: !!box?.querySelector('.filter-bar'),
+    }
+  })
+  check('喜好管理页有搜索框和筛选条', tasteShape.hasToolbar && tasteShape.hasSearch && tasteShape.hasFilterBar, JSON.stringify(tasteShape))
+  /*
+   * 只比对三项共享结构。
+   *
+   * `favShape` 多一个 `searchAboveBar`（收藏页额外验了上下顺序），
+   * 直接整对象比较会因为键不同而永远不等 —— 那是断言写错，不是组件不同。
+   */
+  const shapeOf = (o) => JSON.stringify({ t: o.hasToolbar, s: o.hasSearch, b: o.hasFilterBar })
+  check(
+    '收藏页和喜好页的搜索/筛选结构完全一致（同一组件）',
+    shapeOf(favShape) === shapeOf(tasteShape),
+    JSON.stringify({ favShape, tasteShape }),
+  )
+
+  // 喜好页搜索必须真的收窄列表
+  const tasteAll = await page.locator('.recipe').count()
+  await page.locator('.search__input').fill('鸡')
+  await page.waitForTimeout(800)
+  const tasteFiltered = await page.locator('.recipe').count()
+  check(
+    '喜好管理页搜索真的收窄列表',
+    tasteFiltered > 0 && tasteFiltered < tasteAll,
+    `${tasteAll} → ${tasteFiltered}`,
+  )
+
+  /*
+   * 筛完之后概况行说的必须是**筛出来的那批**，不是全库。
+   *
+   * 这一条和 1.15.0 菜谱页那个修正是同一类问题：左边数字变成筛选结果了，
+   * 右边还在报全库，同一行里两个数指的不是同一批菜。
+   */
+  const tasteBar = await page.evaluate(() => ({
+    bar: document.querySelector('.resultbar')?.innerText ?? '',
+    cards: document.querySelectorAll('.recipe').length,
+  }))
+  const barCount = Number(tasteBar.bar.match(/共\s*(\d+)\s*道/)?.[1] ?? -1)
+  check(
+    '喜好页筛选后概况行的数字和卡片数一致',
+    barCount === tasteBar.cards,
+    `概况行 ${barCount} / 卡片 ${tasteBar.cards}`,
+  )
+}
+
+/*
+ * B3：买菜页的批量删除。
+ *
+ * 「一次采购回来，清单里躺着五六条全买齐了的记录」是这个页面最常见的收尾场景，
+ * 之前只能一条条点 ✕。这里断言的不是「有颗按钮」，而是：
+ *   ① 平时不该看到勾选框（否则和行上已有的两个点击目标打架）；
+ *   ② 进管理模式后，行上的其它目标（看做法 / ✕ / 展开箭头）必须收起 ——
+ *      同一个时刻只能有一个明确的点击语义；
+ *   ③ 「选出已买完的」用的判据和行上进度同源；
+ *   ④ 删除必须过确认层，且事后真的落盘。
+ */
+{
+  // 先在菜谱页记两道菜，保证清单里有东西可管
+  await page.goto(BASE + '/#/recipes', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(1000)
+  for (const i of [0, 1]) {
+    await page.locator('.recipe').nth(i).click()
+    await page.waitForSelector('.plan-cta__save', { timeout: 20000 })
+    await page.locator('.plan-cta__save').click()
+    await page.waitForTimeout(500)
+    await page.goBack()
+    await page.waitForSelector('.recipe', { timeout: 20000 })
+    await page.waitForTimeout(300)
+  }
+
+  await page.goto(BASE + '/#/list', { waitUntil: 'networkidle' })
+  await page.waitForSelector('.plan', { timeout: 20000 })
+  await page.waitForTimeout(400)
+
+  const idleShape = await page.evaluate(() => ({
+    manage: !!document.querySelector('.block__manage'),
+    boxes: document.querySelectorAll('.plan .box').length,
+    bulk: !!document.querySelector('.bulk'),
+    // 平时行上的目标都该在
+    links: document.querySelectorAll('.plan__link').length,
+    dels: document.querySelectorAll('.plan__del').length,
+  }))
+  check('买菜页有「管理」入口', idleShape.manage, JSON.stringify(idleShape))
+  check('平时行上没有勾选框（不和展开/删除抢点击）', idleShape.boxes === 0 && !idleShape.bulk, JSON.stringify(idleShape))
+  check('平时行上的「看做法」和删除都在', idleShape.links > 0 && idleShape.dels > 0, JSON.stringify(idleShape))
+
+  // 进管理模式
+  await page.locator('.block__manage').click()
+  await page.waitForSelector('.bulk', { timeout: 5000 })
+  await page.waitForTimeout(300)
+
+  const selShape = await page.evaluate(() => ({
+    boxes: document.querySelectorAll('.plan .box').length,
+    plans: document.querySelectorAll('.plan').length,
+    links: document.querySelectorAll('.plan__link').length,
+    dels: document.querySelectorAll('.plan__del').length,
+    arrows: document.querySelectorAll('.plan__arrow').length,
+    open: document.querySelectorAll('.plan--open').length,
+    manageText: document.querySelector('.block__manage')?.textContent?.trim() ?? '',
+    delDisabled: document.querySelector('.bulk__del')?.disabled,
+  }))
+  check('管理模式里每条记录都有勾选框', selShape.boxes === selShape.plans && selShape.plans > 0, JSON.stringify(selShape))
+  check(
+    '管理模式里收起了「看做法 / ✕ / 展开箭头」',
+    selShape.links === 0 && selShape.dels === 0 && selShape.arrows === 0,
+    JSON.stringify(selShape),
+  )
+  check('进管理模式会收起已展开的记录', selShape.open === 0, `仍展开 ${selShape.open} 条`)
+  check('管理模式的按钮变成「完成」', selShape.manageText === '完成', `读到「${selShape.manageText}」`)
+  check('没选任何记录时「删除」是禁用的', selShape.delDisabled === true, `disabled=${selShape.delDisabled}`)
+
+  // 勾一条 → 删除按钮出数字、启用；整行有选中描边
+  await page.locator('.plan__toggle').first().click()
+  await page.waitForTimeout(300)
+  const oneSel = await page.evaluate(() => ({
+    sel: document.querySelectorAll('.plan--sel').length,
+    count: document.querySelector('.bulk__count')?.textContent?.trim() ?? '',
+    del: document.querySelector('.bulk__del')?.textContent?.trim() ?? '',
+    delDisabled: document.querySelector('.bulk__del')?.disabled,
+  }))
+  check('勾一条后整行有选中描边', oneSel.sel === 1, `选中 ${oneSel.sel} 条`)
+  check('勾一条后批量条报出已选条数', /已选 1 条/.test(oneSel.count), `读到「${oneSel.count}」`)
+  check(
+    '勾一条后「删除」带上了数字且可点',
+    /1/.test(oneSel.del) && oneSel.delDisabled === false,
+    `「${oneSel.del}」disabled=${oneSel.delDisabled}`,
+  )
+
+  // 全选 / 全不选
+  await page.locator('.bulk__btn', { hasText: '全选' }).click()
+  await page.waitForTimeout(300)
+  const allSel = await page.evaluate(() => ({
+    sel: document.querySelectorAll('.plan--sel').length,
+    plans: document.querySelectorAll('.plan').length,
+    first: document.querySelector('.bulk__btn')?.textContent?.trim() ?? '',
+  }))
+  check('「全选」真的全选上', allSel.sel === allSel.plans, `${allSel.sel}/${allSel.plans}`)
+  check('全选之后第一颗按钮变成「全不选」', allSel.first === '全不选', `读到「${allSel.first}」`)
+
+  await page.locator('.bulk__btn', { hasText: '全不选' }).click()
+  await page.waitForTimeout(250)
+  const noneSel = await page.evaluate(() => document.querySelectorAll('.plan--sel').length)
+  check('「全不选」清空选择', noneSel === 0, `仍选中 ${noneSel} 条`)
+
+  /*
+   * 「选出已买完的」必须用和行上进度**同一个判据**。
+   *
+   * 做法：把第一条的勾选全点满，让它的进度变成 N/N，
+   * 然后点这颗按钮，被选中的必须正好是那一条。
+   * 两处各算一遍的话，就会出现「显示 11/11 却没被选中」。
+   */
+  await page.locator('.block__manage').click() // 退出管理，才能展开
+  await page.waitForTimeout(300)
+  await page.locator('.plan__toggle').first().click()
+  await page.waitForSelector('.plan__body', { timeout: 5000 })
+  await page.waitForTimeout(300)
+
+  let guard = 0
+  while (guard++ < 60) {
+    const unchecked = page.locator('.plan__body .item:not(.item--checked)')
+    if (!(await unchecked.count())) break
+    await unchecked.first().click()
+    await page.waitForTimeout(80)
+  }
+  const fullProgress = await page.evaluate(
+    () => document.querySelector('.plan .plan__progress')?.textContent?.trim() ?? '',
+  )
+  const m = fullProgress.match(/^(\d+)\/(\d+)$/)
+  check('第一条被勾满（进度 N/N）', !!m && m[1] === m[2] && Number(m[1]) > 0, `读到「${fullProgress}」`)
+
+  await page.locator('.block__manage').click()
+  await page.waitForSelector('.bulk', { timeout: 5000 })
+  await page.waitForTimeout(300)
+  await page.locator('.bulk__btn', { hasText: '选出已买完的' }).click()
+  await page.waitForTimeout(400)
+
+  const boughtSel = await page.evaluate(() => ({
+    sel: document.querySelectorAll('.plan--sel').length,
+    names: [...document.querySelectorAll('.plan--sel .plan__name')].map((n) => n.textContent.trim()),
+    firstName: document.querySelector('.plan .plan__name')?.textContent?.trim() ?? '',
+  }))
+  check(
+    '「选出已买完的」选中的正是进度满的那条',
+    boughtSel.sel === 1 && boughtSel.names[0] === boughtSel.firstName,
+    JSON.stringify(boughtSel),
+  )
+
+  // 删除 → 必须过确认层（不用原生 confirm），确认后真的少一条
+  const plansBefore = await page.locator('.plan').count()
+  await page.locator('.bulk__del').click()
+  await page.waitForSelector('.confirm', { timeout: 5000 })
+  const confirmShape = await page.evaluate(() => ({
+    msg: document.querySelector('.confirm__msg')?.textContent?.trim() ?? '',
+    danger: !!document.querySelector('.confirm .btn--danger'),
+    title: document.querySelector('.confirm__title')?.textContent?.trim() ?? '',
+  }))
+  check('批量删除会先弹确认层', /删除/.test(confirmShape.title), `标题「${confirmShape.title}」`)
+  check('确认层说清要删几条', /1 条/.test(confirmShape.msg), `文案「${confirmShape.msg}」`)
+  check('确认层的确认按钮是危险色', confirmShape.danger, `danger=${confirmShape.danger}`)
+
+  await page.locator('.confirm .btn--danger').click()
+  await page.waitForTimeout(900)
+  const plansAfter = await page.locator('.plan').count()
+  check('确认后真的删掉了那一条', plansAfter === plansBefore - 1, `${plansBefore} → ${plansAfter}`)
+
+  // 刷新后仍然是删掉的 —— 落盘了，不是只在内存里少了一条
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForTimeout(700)
+  const plansPersisted = await page.locator('.plan').count()
+  check('批量删除落盘（刷新后仍然少一条）', plansPersisted === plansAfter, `刷新后 ${plansPersisted} / 删除后 ${plansAfter}`)
 }
 
 

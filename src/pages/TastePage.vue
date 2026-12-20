@@ -2,10 +2,14 @@
 import { computed, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useDishStore } from '@/stores'
+import type { Dish } from '@/types'
 import DishList from '@/components/DishList.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import ResultBar from '@/components/ResultBar.vue'
 import TopBar from '@/components/TopBar.vue'
+import BrowseToolbar from '@/components/BrowseToolbar.vue'
+import FilterDrawer from '@/components/FilterDrawer.vue'
+import { useBrowseFilters } from '@/composables/useBrowseFilters'
 import { useScrollMemory } from '@/composables/useScrollMemory'
 
 /**
@@ -30,8 +34,18 @@ import { useScrollMemory } from '@/composables/useScrollMemory'
  * 而且列表本身还是一份完整的「全部菜 + 各自的心是什么颜色」，
  * 顺便能看见哪些还开着。
  *
- * 停用的菜通常只有个位数（默认全启用），排在前面正好落在首屏；
- * 全启用时这一页就是一份普通的全菜谱，顺序和菜谱页一致，不会显得乱。
+ * ## 为什么 1.15.1 又加了搜索和筛选
+ *
+ * 「排前面」只解决了「停用的那几道在哪」这一个问题。可这一页的实际内容是
+ * **888 道菜、152 屏**（实测），用户要找的往往是某一道具体的菜 ——
+ * 比如「我把口水鸡关掉了吗」。停用几道还好，停用几十道之后
+ * 「排前面」就退化成了「还是得自己翻」。
+ *
+ * 搜索框解决的是这个问题。筛选用的是和菜谱页同一个抽屉 ——
+ * 这两个控件与收藏管理页共用 `BrowseToolbar`，状态共用 `useBrowseFilters`。
+ *
+ * 差别只有一个：这一页多一条「停用排前面」的排序。它放在筛选**之后**，
+ * 因为筛选决定「哪些菜进来」，排序决定「进来之后怎么排」，顺序不能反。
  */
 const dishStore = useDishStore()
 
@@ -39,19 +53,45 @@ const dishStore = useDishStore()
 useScrollMemory('taste')
 const { enabledCount, disabledCount } = storeToRefs(dishStore)
 
-/**
- * 副标题：两个数都给。
- *
- * 只写「停用 2 道」看不出基数，只写「886 道能转」看不出有几道被关掉了 ——
- * 这是菜谱页结果条早就算过的账，这里沿用同一个说法，
- * 免得同一个状态在两个页面上用两种句式描述。
- */
-const stateText = computed(() =>
-  disabledCount.value
-    ? `能转 ${enabledCount.value} 道 · 不爱吃 ${disabledCount.value} 道`
-    : '全部爱吃，都能转到',
-)
+const {
+  keyword,
+  filters,
+  drawerVisible,
+  hasFilter,
+  matches,
+  applyFilters,
+  resetFilters,
+  clearFilters,
+} = useBrowseFilters()
 
+/**
+ * 筛选结果（排序之前）。
+ *
+ * 单独留一份是因为概况行要数「筛出来的里面有几道不爱吃」，
+ * 而 `list` 已经被排过序 —— 从排好序的数组里数出来是一样的，
+ * 但分成两个 computed 更清楚：一个管「哪些菜」，一个管「怎么排」。
+ */
+const matched = computed(() => dishStore.dishes.filter(matches))
+
+/**
+ * 概况行右半边。
+ *
+ * 没筛选时说「能转 N 道 · 不爱吃 M 道」（这是这一页的老口径，说明的是全库）。
+ * 一旦筛选生效，这两个数就必须改口 —— 它们原本是全库的，
+ * 而左边那个数字已经变成筛选结果了，两个数指的不是同一批菜
+ * （菜谱页 1.15.0 修过同一个毛病，见 `RecipesPage` 的 `filteredEnabled`）。
+ */
+const stateText = computed(() => {
+  if (!hasFilter.value) {
+    return disabledCount.value
+      ? `能转 ${enabledCount.value} 道 · 不爱吃 ${disabledCount.value} 道`
+      : '全部爱吃，都能转到'
+  }
+  const off = matched.value.filter((d) => !d.isEnabled).length
+  return off
+    ? `筛出 ${matched.value.length} 道 · 其中不爱吃 ${off} 道`
+    : `筛出 ${matched.value.length} 道 · 全部爱吃`
+})
 /**
  * 停用的排前面，其余保持原顺序。
  *
@@ -63,10 +103,9 @@ const stateText = computed(() =>
  * 就地排会改掉 store 里那个数组的顺序，菜谱页和转盘页跟着一起变。
  */
 const list = computed(() => {
-  const all = dishStore.dishes
-  const off = all.filter((d) => !d.isEnabled)
-  const on = all.filter((d) => d.isEnabled)
-  return [...off, ...on]
+  const off = matched.value.filter((d) => !d.isEnabled)
+  const on = matched.value.filter((d) => d.isEnabled)
+  return [...off, ...on] as Dish[]
 })
 
 onMounted(() => {
@@ -89,6 +128,18 @@ onMounted(() => {
     -->
     <ResultBar :count="list.length" :state="stateText" />
 
+    <!-- 搜索 + 筛选（1.15.1），和收藏管理页共用同一个组件 -->
+    <BrowseToolbar
+      v-model:keyword="keyword"
+      v-model:visible="drawerVisible"
+      :filters="filters"
+      :count="list.length"
+      :has-filter="hasFilter"
+      placeholder="搜索菜名或食材"
+      label="搜索菜品"
+      hint="按时段、口味、分类挑一挑"
+    />
+
     <!--
       卡片右上角就是那颗心：红＝爱吃（会出现在转盘里），灰＝不爱吃。
       在这里点一下，这道菜立刻换到列表上半段 / 下半段 —— 位置的变化
@@ -100,19 +151,33 @@ onMounted(() => {
     </DishList>
 
     <EmptyState v-else card>
-      <template #icon>💗</template>
-      <p>还没有菜品</p>
-      <p class="small">在「食材」里挑几样，把喜欢的做法收进来</p>
+      <template #icon>{{ hasFilter ? '🔍' : '💗' }}</template>
+      <p>{{ hasFilter ? '没有符合条件的菜' : '还没有菜品' }}</p>
+      <p class="small">
+        {{ hasFilter ? '换个关键词，或者清空筛选看看' : '在「食材」里挑几样，把喜欢的做法收进来' }}
+      </p>
       <template #action>
-        <router-link to="/ingredients" class="btn btn--soft btn--sm">去挑食材</router-link>
+        <button v-if="hasFilter" type="button" class="btn btn--soft btn--sm" @click="clearFilters">
+          清空筛选
+        </button>
+        <router-link v-else to="/ingredients" class="btn btn--soft btn--sm">去挑食材</router-link>
       </template>
     </EmptyState>
+
+    <!-- 抽屉和菜谱页 / 收藏管理页是同一个组件、同一套回调 -->
+    <FilterDrawer
+      :visible="drawerVisible"
+      :filters="filters"
+      @close="drawerVisible = false"
+      @apply="applyFilters"
+      @reset="resetFilters"
+    />
   </div>
 </template>
 
 <style scoped>
 /*
  * 和收藏管理一样，这一页不留自有样式：
- * 头部、列表、空态、返回条全都走组件。
+ * 头部、搜索筛选、列表、空态、返回条全都走组件。
  */
 </style>

@@ -1,16 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useDishStore } from '@/stores'
-import { type Dish, type WheelFilters } from '@/types'
-import { matchesDish } from '@/utils/filter'
+import type { Dish } from '@/types'
 import DishList from '@/components/DishList.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import PageHead from '@/components/PageHead.vue'
-import SearchBox from '@/components/SearchBox.vue'
-import FilterBar from '@/components/FilterBar.vue'
 import ResultBar from '@/components/ResultBar.vue'
-import { useScrollMemory } from '@/composables/useScrollMemory'
+import BrowseToolbar from '@/components/BrowseToolbar.vue'
 import FilterDrawer from '@/components/FilterDrawer.vue'
+import { useBrowseFilters } from '@/composables/useBrowseFilters'
+import { useScrollMemory } from '@/composables/useScrollMemory'
 
 const dishStore = useDishStore()
 
@@ -23,10 +22,12 @@ const dishStore = useDishStore()
  */
 useScrollMemory('recipes')
 
-const keyword = ref('')
-
 /*
- * 筛选条件：**和转盘页同一个形状、同一个抽屉**（1.14.3）。
+ * 搜索 + 筛选条件（1.15.1 收进 `useBrowseFilters`）。
+ *
+ * 收藏管理 / 喜好管理两页要的是**一模一样的七样东西**：关键词、抽屉条件、
+ * 抽屉开关、hasFilter、判据、apply、reset。所以不再各存一份 ——
+ * 那七样原来只长在这一页里，1.15.1 要复制两遍，复制之后必然漂移。
  *
  * 用户原话：「转盘页面的筛选菜品挺好，复用一个到菜谱页面，
  * 菜谱页面那个筛选项太丑，就不要了」。
@@ -45,8 +46,16 @@ const keyword = ref('')
  * 不新造一个「菜谱页专用的筛选类型」。同一个抽屉组件、同一个
  * `matchesDish` 判据，两个页面就不可能给出不同答案。
  */
-const filters = ref<WheelFilters>({ mealTime: '', flavors: [], categories: [] })
-const drawerVisible = ref(false)
+const {
+  keyword,
+  filters,
+  drawerVisible,
+  hasFilter,
+  matches,
+  applyFilters,
+  resetFilters,
+  clearFilters,
+} = useBrowseFilters()
 
 /**
  * 菜谱页列出的是「全部菜品」，与候选池同一份数据。
@@ -71,24 +80,7 @@ const source = computed<readonly Dish[]>(() => dishStore.dishes)
  * 早先这里自建了一套单值判断（选择 chip 只存一个字符串），
  * 于是同一组条件在两个页面会给出不同结果。现在连筛选条件的形状都一致了。
  */
-const filtered = computed(() =>
-  source.value.filter((d) =>
-    matchesDish(d, {
-      keyword: keyword.value,
-      mealTime: filters.value.mealTime,
-      flavors: filters.value.flavors,
-      categories: filters.value.categories,
-    }),
-  ),
-)
-
-const hasFilter = computed(
-  () =>
-    Boolean(keyword.value.trim()) ||
-    Boolean(filters.value.mealTime) ||
-    filters.value.flavors.length > 0 ||
-    filters.value.categories.length > 0,
-)
+const filtered = computed(() => source.value.filter(matches))
 
 const hasAnyRecipe = computed(() => dishStore.dishes.length > 0)
 
@@ -146,31 +138,6 @@ const stateText = computed(() =>
  */
 function onDishChanged(): void {}
 
-/** 抽屉点了「确定」：落条件、收起抽屉。 */
-function applyFilters(next: WheelFilters): void {
-  filters.value = next
-  drawerVisible.value = false
-}
-
-/** 抽屉点了「重置」：回到「什么条件都没有」，关键词也一起清掉。 */
-function resetFilters(next: WheelFilters): void {
-  filters.value = next
-  /*
-   * 关键词也清掉，而不是只清抽屉里那三维。
-   *
-   * 抽屉底部那个「重置」在用户心里是「把这页的筛选都恢复原样」，
-   * 而他刚在搜索框里打过字 —— 只清抽屉的话，点了重置列表几乎没变，
-   * 看起来像没生效。转盘页的同名按钮也是这么处理的（它顺手关掉「只看收藏」）。
-   */
-  keyword.value = ''
-  drawerVisible.value = false
-}
-
-function clearFilters(): void {
-  keyword.value = ''
-  filters.value = { mealTime: '', flavors: [], categories: [] }
-}
-
 onMounted(() => {
   void dishStore.load()
 })
@@ -181,56 +148,50 @@ onMounted(() => {
     <!-- 页面头部统一走 PageHead（1.12.0），字号/间距只在那里定义一次。 -->
     <PageHead title="菜谱" subtitle="收藏的做法，随时翻出来照着做" />
 
-    <!-- 搜索框统一走 SearchBox（1.12.0），和食材页共用一套。 -->
-    <SearchBox v-model="keyword" placeholder="搜索菜名或食材" label="搜索菜谱" />
+    <!--
+      搜索 + 筛选（1.15.1 收进 `BrowseToolbar`）。
+
+      这一块原来只长在菜谱页上：一个 `SearchBox` + 一条 `FilterBar` +
+      8px 间距。1.15.1 收藏管理 / 喜好管理也要同一套，于是收成组件 ——
+      三页的间距、控件顺序、提示语位置从此只有一份定义。
+
+      面板顺序是「搜索在上、筛选在下」：搜索是高频动作（有明确目标时
+      直接打字），筛选是浏览时用来收窄的。反过来会让每次进来都得
+      先跨过一条筛选条才够得到输入框。
+    -->
+    <BrowseToolbar
+      v-if="hasAnyRecipe"
+      v-model:keyword="keyword"
+      v-model:visible="drawerVisible"
+      :filters="filters"
+      :count="filtered.length"
+      :has-filter="hasFilter"
+      placeholder="搜索菜名或食材"
+      label="搜索菜谱"
+      hint="按时段、口味、分类挑一挑"
+    />
 
     <!--
-      筛选区（1.14.3 重写）。
+      结果条：只剩「共 N 道」+ 启用概况。
 
-      用户原话：「转盘页面的筛选菜品挺好，复用一个到菜谱页面，
-      菜谱页面那个筛选项太丑，就不要了」。
-
-      所以删掉的不是某一条样式，而是这一页整套自研筛选：
-      两行 chip（分类一行、口味一行），每行前 4~5 个 + 一个「更多 ▾」
-      折叠区，可展开时整块高度在 44px 和 120px 之间跳。它有三个问题：
-        · 和转盘页是两套完全不同的控件，同一件事两套代码；
-        · 「更多 ▾」展开后行数一变，下面列表整体下移，手指正在滑的位置会错开；
-        · 折叠状态是这一页独有的概念，跨页都不同步。
-
-      换成转盘那条 `FilterBar` + `FilterDrawer` 之后：一条固定高度的卡片，
-      点开才是抽屉，抽屉里时段 / 分类 / 口味三组一屏放得下，不需折叠。
-      两个页面从此共用同一个组件、同一个 `matchesDish` 判据。
+      早先这里右侧还挂着「只看收藏」和「已停用」两个开关胶囊 ——
+      它们 1.14.3 搬去了「我的」页下面的收藏管理 / 喜好管理。
+      搬的理由是：筛选条回答「这道菜是什么」，那两个开关回答
+      「我要看哪一堆菜」，是两种不同层级的操作，挤在一起时
+      右侧 34px 的星星和左侧的计数条互相抢位置。
     -->
-    <div v-if="hasAnyRecipe" class="filters">
-      <FilterBar
-        :filters="filters"
-        :count="filtered.length"
-        hint="按时段、口味、分类挑一挑"
-        @open="drawerVisible = true"
-      />
+    <!--
+      概况行（1.14.3 抽成 `ResultBar`）。
 
-      <!--
-        结果条：只剩「共 N 道」+ 启用概况。
+      收藏管理 / 喜好管理两页也要说「这一堆菜现在什么情况」，
+      所以这一行的样式不能再只长在这一页里 —— 抽成组件，三页共用一份。
 
-        早先这里右侧还挂着「只看收藏」和「已停用」两个开关胶囊 ——
-        它们 1.14.3 搬去了「我的」页下面的收藏管理 / 喜好管理。
-        搬的理由是：筛选条回答「这道菜是什么」，那两个开关回答
-        「我要看哪一堆菜」，是两种不同层级的操作，挤在一起时
-        右侧 34px 的星星和左侧的计数条互相抢位置。
-      -->
-      <!--
-        概况行（1.14.3 抽成 `ResultBar`）。
-
-        收藏管理 / 喜好管理两页也要说「这一堆菜现在什么情况」，
-        所以这一行的样式不能再只长在这一页里 —— 抽成组件，三页共用一份。
-
-        1.15.0 修的是**数的口径**：右边那两个数原来读全库，
-        于是搜「鸡」之后同一行写着「共 177 道 · 能转 887 道」，
-        左边数的是筛出来的卡、右边报的是全库。现在两边都数 `filtered`，
-        同一行里的数字终于指的是同一批菜（见 `filteredEnabled` 的注释）。
-      -->
-      <ResultBar :count="filtered.length" :state="stateText" />
-    </div>
+      1.15.0 修的是**数的口径**：右边那两个数原来读全库，
+      于是搜「鸡」之后同一行写着「共 177 道 · 能转 887 道」，
+      左边数的是筛出来的卡、右边报的是全库。现在两边都数 `filtered`，
+      同一行里的数字终于指的是同一批菜（见 `filteredEnabled` 的注释）。
+    -->
+    <ResultBar :count="filtered.length" :state="stateText" />
 
     <EmptyState v-if="!hasAnyRecipe" card>
       <template #icon>📖</template>
